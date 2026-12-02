@@ -71,11 +71,30 @@ subroutine solveTimeLoopMUMPS
     call cpu_time(endTime)
     timeUsedInFactorization = endTime - startTime
     
+    ! Mid-cycle checkpoint (par.checkpoint_every, issue 272): resume from
+    ! scratch/checkpoint.r.nc if the previous run left one.
+    itStart = 1
+    ckpExists = .false.
+    if (me == 0) inquire(file=trim(outDir)//'checkpoint.r.nc', exist=ckpExists)
+    ckpFlag = merge(1, 0, ckpExists)
+    call MPI_BCAST(ckpFlag, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, IERR)
+    ckpExists = (ckpFlag == 1)
+    if (ckpExists .and. checkpoint_every == 0) then
+        if (me == 0) write(*,*) 'stale checkpoint with par.checkpoint_every = 0; delete scratch/checkpoint.r.nc or set it'
+        flush(6)
+        call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
+    endif
+    if (ckpExists) then
+        if (me == 0) call netcdf_read_checkpoint(itStart)
+        call MPI_BCAST(itStart, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, IERR)
+        itStart = itStart + 1
+    endif
+
     stoptag = 0 ! set stoptag to FALSE.
 
     call cpu_time(startTime)
     progressStartTime = startTime
-    do it = 1, nstep
+    do it = itStart, nstep
         if (stoptag == 1) exit ! exit EQquasi if stoptag is TRUE.
         
         if (me == 0) then
@@ -247,6 +266,8 @@ subroutine solveTimeLoopMUMPS
                     ' s/step=', (endTime - progressStartTime) / 100.0d0
                 progressStartTime = endTime
             endif
+            if (checkpoint_every > 0 .and. mod(it, checkpoint_every) == 0 .and. stoptag == 0) &
+                call netcdf_write_checkpoint(it)
         endif
     enddo
     call cpu_time(endTime)

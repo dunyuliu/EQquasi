@@ -14,6 +14,316 @@
 ! - #5: netcdf_read_on_fault_restart
 ! - #A1: check
 
+! ---------------------------------------------------------------------
+! #6 / #7: mid-cycle checkpoint (par.checkpoint_every, issue 272).
+! One walk (ckp_walk) lists every saved array and every checked attribute;
+! mode 1 defines, mode 2 writes, mode 3 reads and compares, so the writer
+! and the reader cannot drift apart. Rank 0 only (par.solver 1 and 2 keep
+! the whole model there).
+! ---------------------------------------------------------------------
+module ckp_mod
+    use netcdf
+    use globalvar
+    implicit none
+    external check
+    interface ckp_var
+        module procedure ckp_v1, ckp_v2, ckp_v3
+    end interface ckp_var
+contains
+
+subroutine ckp_core(ncid, mode, nm, shp, vid)
+    integer, intent(in) :: ncid, mode, shp(:)
+    character(len=*), intent(in) :: nm
+    integer, intent(out) :: vid
+    integer :: d(size(shp)), k, dids(size(shp)), ln
+    character(len=3) :: sfx
+    vid = -1
+    if (mode == 1) then
+        do k = 1, size(shp)
+            write(sfx,'(I0)') k
+            call check(nf90_def_dim(ncid, nm//'_'//trim(sfx), shp(k), d(k)))
+        enddo
+        call check(nf90_def_var(ncid, nm, NF90_DOUBLE, d, vid))
+    else
+        call check(nf90_inq_varid(ncid, nm, vid))
+        if (mode == 3) then
+            call check(nf90_inquire_variable(ncid, vid, dimids=dids))
+            do k = 1, size(shp)
+                call check(nf90_inquire_dimension(ncid, dids(k), len=ln))
+                if (ln /= shp(k)) then
+                    write(*,*) 'checkpoint: ', nm, ' dim ', k, ' is ', ln, ' in the file, ', shp(k), ' in this run'
+                    stop 15
+                endif
+            enddo
+        endif
+    endif
+end subroutine ckp_core
+
+subroutine ckp_v1(ncid, mode, nm, a)
+    integer, intent(in) :: ncid, mode
+    character(len=*), intent(in) :: nm
+    real(kind=8), intent(inout) :: a(:)
+    integer :: vid
+    if (size(a) == 0) return
+    call ckp_core(ncid, mode, nm, shape(a), vid)
+    if (mode == 2) call check(nf90_put_var(ncid, vid, a))
+    if (mode == 3) call check(nf90_get_var(ncid, vid, a))
+end subroutine ckp_v1
+
+subroutine ckp_v2(ncid, mode, nm, a)
+    integer, intent(in) :: ncid, mode
+    character(len=*), intent(in) :: nm
+    real(kind=8), intent(inout) :: a(:,:)
+    integer :: vid
+    if (size(a) == 0) return
+    call ckp_core(ncid, mode, nm, shape(a), vid)
+    if (mode == 2) call check(nf90_put_var(ncid, vid, a))
+    if (mode == 3) call check(nf90_get_var(ncid, vid, a))
+end subroutine ckp_v2
+
+subroutine ckp_v3(ncid, mode, nm, a)
+    integer, intent(in) :: ncid, mode
+    character(len=*), intent(in) :: nm
+    real(kind=8), intent(inout) :: a(:,:,:)
+    integer :: vid
+    if (size(a) == 0) return
+    call ckp_core(ncid, mode, nm, shape(a), vid)
+    if (mode == 2) call check(nf90_put_var(ncid, vid, a))
+    if (mode == 3) call check(nf90_get_var(ncid, vid, a))
+end subroutine ckp_v3
+
+subroutine ckp_ai(ncid, mode, nm, v)
+    integer, intent(in) :: ncid, mode, v(:)
+    character(len=*), intent(in) :: nm
+    integer :: f(size(v))
+    if (mode == 1) call check(nf90_put_att(ncid, NF90_GLOBAL, nm, v))
+    if (mode == 3) then
+        call check(nf90_get_att(ncid, NF90_GLOBAL, nm, f))
+        if (any(f /= v)) then
+            write(*,*) 'checkpoint mismatch in ', nm, ': file has ', f, ', this run has ', v
+            stop 15
+        endif
+    endif
+end subroutine ckp_ai
+
+subroutine ckp_ad(ncid, mode, nm, v)
+    integer, intent(in) :: ncid, mode
+    real(kind=8), intent(in) :: v
+    character(len=*), intent(in) :: nm
+    real(kind=8) :: f(1)
+    if (mode == 1) call check(nf90_put_att(ncid, NF90_GLOBAL, nm, (/ v /)))
+    if (mode == 3) then
+        call check(nf90_get_att(ncid, NF90_GLOBAL, nm, f))
+        if (f(1) /= v) then
+            write(*,*) 'checkpoint mismatch in ', nm, ': file has ', f(1), ', this run has ', v
+            stop 15
+        endif
+    endif
+end subroutine ckp_ad
+
+subroutine ckp_walk(ncid, mode, nrec, nprof, sc, ii)
+    integer, intent(in) :: ncid, mode, nrec, nprof
+    real(kind=8), intent(inout) :: sc(:)
+    integer, intent(inout) :: ii(:)
+    integer :: nf(ntotft), vid, did
+    nf = nftnd(1:ntotft)
+    ! attributes: compared on read, a mismatch is a different run
+    call ckp_ai(ncid, mode, 'cycle', (/ icstart /))
+    if (mode == 1) call check(nf90_put_att(ncid, NF90_GLOBAL, 'eqquasi_version', EQQUASI_VERSION))
+    if (mode == 3) call ckp_version(ncid)
+    call ckp_ai(ncid, mode, 'numnp', (/ numnp /))
+    call ckp_ai(ncid, mode, 'numel', (/ numel /))
+    call ckp_ai(ncid, mode, 'neq', (/ neq /))
+    call ckp_ai(ncid, mode, 'ntotft', (/ ntotft /))
+    call ckp_ai(ncid, mode, 'nftmx', (/ nftmx /))
+    call ckp_ai(ncid, mode, 'nonmx', (/ nonmx /))
+    call ckp_ai(ncid, mode, 'ndout', (/ ndout /))
+    call ckp_ai(ncid, mode, 'bp', (/ bp /))
+    call ckp_ai(ncid, mode, 'solver', (/ sol_op /))
+    call ckp_ai(ncid, mode, 'nt_output_stress', (/ nt_output_stress /))
+    call ckp_ai(ncid, mode, 'nftnd', nf)
+    call ckp_ad(ncid, mode, 'ksi', ksi)
+    call ckp_ad(ncid, mode, 'dt', dt)
+    call ckp_ad(ncid, mode, 'dtmax', dtmax)
+    call ckp_ad(ncid, mode, 'slipr_thres', slipr_thres)
+    call ckp_ad(ncid, mode, 'far_load_rate', far_load_rate)
+    call ckp_ad(ncid, mode, 'far_norm_load_vel', far_norm_load_vel)
+    call ckp_ad(ncid, mode, 'xi_gamma', xi_gamma)
+    if (mode == 1) then
+        call check(nf90_put_att(ncid, NF90_GLOBAL, 'par_nstep', (/ nstep /)))
+        call check(nf90_def_dim(ncid, 'nscalars', size(sc), did))
+        call check(nf90_def_var(ncid, 'scalars', NF90_DOUBLE, (/ did /), vid))
+        call check(nf90_def_dim(ncid, 'nints', size(ii), did))
+        call check(nf90_def_var(ncid, 'ints', NF90_INT, (/ did /), vid))
+    endif
+    if (mode == 2) then
+        call check(nf90_inq_varid(ncid, 'scalars', vid))
+        call check(nf90_put_var(ncid, vid, sc))
+        call check(nf90_inq_varid(ncid, 'ints', vid))
+        call check(nf90_put_var(ncid, vid, ii))
+    endif
+    if (mode == 3) then
+        call check(nf90_inq_varid(ncid, 'scalars', vid))
+        call check(nf90_get_var(ncid, vid, sc))
+        call check(nf90_inq_varid(ncid, 'ints', vid))
+        call check(nf90_get_var(ncid, vid, ii))
+    endif
+    ! live arrays, whole
+    call ckp_var(ncid, mode, 'resu', resu)
+    call ckp_var(ncid, mode, 'cons', cons)
+    call ckp_var(ncid, mode, 'constmp', constmp)
+    call ckp_var(ncid, mode, 'consv', consv)
+    call ckp_var(ncid, mode, 'consvtmp', consvtmp)
+    call ckp_var(ncid, mode, 'consa', consa)
+    call ckp_var(ncid, mode, 'consf', consf)
+    call ckp_var(ncid, mode, 'fric', fric)
+    call ckp_var(ncid, mode, 'slp4fri', slp4fri)
+    call ckp_var(ncid, mode, 'fltslp', fltslp)
+    ! buffers indexed by step: columns 1:nrec only
+    call ckp_var(ncid, mode, 'globaldat', globaldat(:,1:nrec))
+    call ckp_var(ncid, mode, 'peakSlipRatePerFault', peakSlipRatePerFault(:,1:nrec))
+    call ckp_var(ncid, mode, 'fltsta', fltsta(:,1:nrec,:))
+    if (ndout > 0) call ckp_var(ncid, mode, 'dout', dout(:,1:nrec))
+    if (bp == 8) then
+        call ckp_var(ncid, mode, 'pf', pf)
+        call ckp_var(ncid, mode, 'profTime', profTime(1:nprof))
+        call ckp_var(ncid, mode, 'profVmax', profVmax(1:nprof))
+        call ckp_var(ncid, mode, 'profS2s', profS2s(1:nprof,:))
+        call ckp_var(ncid, mode, 'profS3s', profS3s(1:nprof,:))
+        call ckp_var(ncid, mode, 'profT2s', profT2s(1:nprof,:))
+        call ckp_var(ncid, mode, 'profT3s', profT3s(1:nprof,:))
+        call ckp_var(ncid, mode, 'profPs', profPs(1:nprof,:))
+        call ckp_var(ncid, mode, 'profS2d', profS2d(1:nprof,:))
+        call ckp_var(ncid, mode, 'profS3d', profS3d(1:nprof,:))
+        call ckp_var(ncid, mode, 'profT2d', profT2d(1:nprof,:))
+        call ckp_var(ncid, mode, 'profT3d', profT3d(1:nprof,:))
+        call ckp_var(ncid, mode, 'profPd', profPd(1:nprof,:))
+    endif
+end subroutine ckp_walk
+
+subroutine ckp_version(ncid)
+    integer, intent(in) :: ncid
+    character(len=64) :: v
+    v = ''
+    call check(nf90_get_att(ncid, NF90_GLOBAL, 'eqquasi_version', v))
+    if (trim(v) /= EQQUASI_VERSION) then
+        write(*,*) 'checkpoint mismatch in eqquasi_version: file has ', trim(v), ', this run has ', EQQUASI_VERSION
+        stop 15
+    endif
+end subroutine ckp_version
+
+subroutine ckp_fsize(fn, nbytes)
+    character(len=*), intent(in) :: fn
+    integer(kind=8), intent(out) :: nbytes
+    logical :: ex
+    nbytes = 0
+    inquire(file=fn, exist=ex)
+    if (ex) inquire(file=fn, size=nbytes)
+end subroutine ckp_fsize
+
+! Cut fn back to nbytes (append-only text written during the run).
+subroutine ckp_truncate(fn, nbytes)
+    character(len=*), intent(in) :: fn
+    integer(kind=8), intent(in) :: nbytes
+    integer(kind=8) :: have, done, chunk
+    integer :: st
+    character(len=:), allocatable :: buf
+    call ckp_fsize(fn, have)
+    if (have < nbytes) then
+        write(*,*) 'checkpoint: ', fn, ' has ', have, ' bytes, the checkpoint recorded ', nbytes
+        stop 15
+    endif
+    if (have == nbytes) return
+    allocate(character(len=1048576) :: buf)
+    open(8801, file=fn, access='stream', form='unformatted', status='old', action='read')
+    open(8802, file=fn//'.tmp', access='stream', form='unformatted', status='replace')
+    done = 0
+    do while (done < nbytes)
+        chunk = min(int(len(buf),8), nbytes - done)
+        read(8801) buf(1:chunk)
+        write(8802) buf(1:chunk)
+        done = done + chunk
+    enddo
+    close(8801)
+    close(8802)
+    call rename(fn//'.tmp', fn, st)
+    if (st /= 0) then
+        write(*,*) 'checkpoint: could not truncate ', fn
+        stop 15
+    endif
+end subroutine ckp_truncate
+
+end module ckp_mod
+
+subroutine netcdf_write_checkpoint(itDone)
+    use ckp_mod
+    implicit none
+    integer, intent(in) :: itDone
+    integer :: ncid, st, ii(4)
+    real(kind=8) :: sc(19)
+    integer(kind=8) :: b1, b2
+    logical :: op
+    character(len=512) :: tmp, fin
+    tmp = trim(outDir)//'checkpoint.r.nc.tmp'
+    fin = trim(outDir)//'checkpoint.r.nc'
+    b1 = 0; b2 = 0
+    if (bp == 5 .or. bp == 7) then
+        inquire(unit=9002, opened=op); if (op) flush(9002)
+        inquire(unit=9003, opened=op); if (op) flush(9003)
+        call ckp_fsize(trim(outDir)//'p1output.txt', b1)
+        call ckp_fsize(trim(outDir)//'p2output.txt', b2)
+    endif
+    sc = (/ time, dtev, dtev1, pma, maxSlipRate, totMomRate, totMomRateVW, totRuptArea, &
+            totTaoRuptArea, totSlipRuptArea, t_end_status, t_start_status, tdynastart, &
+            tdynaend, tcheck, fluid_pwell, dble(s2t_far_nacc), dble(b1), dble(b2) /)
+    ii = (/ itDone, status0, status1, nProfRec /)
+    lastNcPath = tmp
+    call check(nf90_create(trim(tmp), NF90_CLOBBER, ncid))
+    call ckp_walk(ncid, 1, itDone, nProfRec, sc, ii)
+    call check(nf90_enddef(ncid))
+    call ckp_walk(ncid, 2, itDone, nProfRec, sc, ii)
+    call check(nf90_close(ncid))
+    call rename(trim(tmp), trim(fin), st)
+    if (st /= 0) then
+        write(*,*) 'checkpoint: rename of ', trim(tmp), ' failed'
+        stop 15
+    endif
+end subroutine netcdf_write_checkpoint
+
+subroutine netcdf_read_checkpoint(itDone)
+    use ckp_mod
+    implicit none
+    integer, intent(out) :: itDone
+    integer :: ncid, ii(4), vid, nst(1)
+    real(kind=8) :: sc(19)
+    character(len=512) :: fin
+    fin = trim(outDir)//'checkpoint.r.nc'
+    lastNcPath = fin
+    call check(nf90_open(trim(fin), NF90_NOWRITE, ncid))
+    call check(nf90_inq_varid(ncid, 'ints', vid))
+    call check(nf90_get_var(ncid, vid, ii))
+    itDone = ii(1)
+    call check(nf90_get_att(ncid, NF90_GLOBAL, 'par_nstep', nst))
+    if (nstep < itDone) then
+        write(*,*) 'checkpoint: cannot resume past nstep: checkpoint at step ', itDone, ', par.nstep = ', nstep
+        stop 15
+    endif
+    if (nst(1) /= nstep) write(*,*) 'checkpoint: note: nstep was ', nst(1), ' when written, resuming with ', nstep
+    call ckp_walk(ncid, 3, itDone, ii(4), sc, ii)
+    call check(nf90_close(ncid))
+    time = sc(1); dtev = sc(2); dtev1 = sc(3); pma = sc(4); maxSlipRate = sc(5)
+    totMomRate = sc(6); totMomRateVW = sc(7); totRuptArea = sc(8); totTaoRuptArea = sc(9)
+    totSlipRuptArea = sc(10); t_end_status = sc(11); t_start_status = sc(12)
+    tdynastart = sc(13); tdynaend = sc(14); tcheck = sc(15); fluid_pwell = sc(16)
+    s2t_far_nacc = int(anint(sc(17)), 8)
+    status0 = ii(2); status1 = ii(3); nProfRec = ii(4)
+    if (bp == 5 .or. bp == 7) then
+        call ckp_truncate(trim(outDir)//'p1output.txt', int(anint(sc(18)), 8))
+        call ckp_truncate(trim(outDir)//'p2output.txt', int(anint(sc(19)), 8))
+    endif
+    write(*,*) 'checkpoint: resumed after step ', itDone, ' at time ', time
+end subroutine netcdf_read_checkpoint
+
 ! #1
 subroutine netcdf_write(outfile, outtype)
     use netcdf

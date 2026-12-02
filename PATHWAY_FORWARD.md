@@ -687,7 +687,7 @@ build, run and traps are in `CLAUDE.md`.
    any per-node reference; rule 9b and the rule 14b `runs/` carve-out;
    the operator-build batch-size option name; rows 3 and 4; the `v(7)`
    NaN-flag hook; any default change.
-   Owner, 2026-12-02 14:36 to 14:40 CST: "self pace" and then "make best
+   Owner, 2026-12-02, between 14:35 and 15:15 CST: "self pace" and then "make best
    decisions and march forward" (both verbatim.) Read as (a reading): a
    delegation. Questions that the daily brief would have put to the
    owner are now decided by the run itself at its best judgment,
@@ -711,6 +711,17 @@ build, run and traps are in `CLAUDE.md`.
    row 6 step 3), which is prepared and measured but switched only on
    the owner's word; deleting evidence the board cites. The privacy
    and naming rules are unchanged.
+   Owner, 2026-12-02 15:17 CST: "/autopilot clear boards and issues and
+   pulls." (verbatim.) Read as (a reading): the scope of the unattended
+   run is every open row of this board, every open GitHub issue of this
+   repository and every open pull request, worked until each is closed
+   on evidence (a row on a command that ran, an issue on a fix or a
+   recorded reason, a pull request merged through its gate or closed
+   with its reason and its branch kept), under the delegation above and
+   its limits. For an item the limits keep with the owner (row 3 and
+   row 4, a results-changing default), "clear" is read as bringing it to
+   a single stated owner decision, not as deciding it. Budget
+   unchanged: no end date, self-paced.
    (h) end state, owner 2026-11-13: "in the end, mumps is a choice o petcs".
    One PETSc time loop; MUMPS, BDDC and AMG are solver choices inside it and
    `solveTimeLoopMUMPS.f90` retires. Before it retires: PETSc-with-MUMPS

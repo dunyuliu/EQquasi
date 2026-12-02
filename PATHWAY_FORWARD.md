@@ -730,6 +730,9 @@ build, run and traps are in `CLAUDE.md`.
    long gate or run of the current item may have the next item's
    preparation beside it only where that does not open another
    unfinished pull request.
+   The owner's reason, next message: "otherwise the prs will pile up"
+   (verbatim.) So the measure is the count of open pull requests: it
+   goes down before anything new is opened.
    (h) end state, owner 2026-11-13: "in the end, mumps is a choice o petcs".
    One PETSc time loop; MUMPS, BDDC and AMG are solver choices inside it and
    `solveTimeLoopMUMPS.f90` retires. Before it retires: PETSc-with-MUMPS

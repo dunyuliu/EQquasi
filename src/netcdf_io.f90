@@ -25,11 +25,23 @@ module ckp_mod
     use netcdf
     use globalvar
     implicit none
-    external check
     interface ckp_var
         module procedure ckp_v1, ckp_v2, ckp_v3
     end interface ckp_var
 contains
+
+! Local to the checkpoint helpers: check() ends with a plain stop (exit 0),
+! a checkpoint netCDF error must exit non-zero (stop 15). check() itself is
+! unchanged for its other callers.
+subroutine ckp_chk(status)
+    integer, intent(in) :: status
+    if (status /= nf90_noerr) then
+        write(*,*) 'checkpoint: netCDF error: ', trim(nf90_strerror(status))
+        write(*,*) 'while handling: ', trim(lastNcPath)
+        flush(6)
+        stop 15
+    endif
+end subroutine ckp_chk
 
 subroutine ckp_core(ncid, mode, nm, shp, vid)
     integer, intent(in) :: ncid, mode, shp(:)
@@ -41,15 +53,15 @@ subroutine ckp_core(ncid, mode, nm, shp, vid)
     if (mode == 1) then
         do k = 1, size(shp)
             write(sfx,'(I0)') k
-            call check(nf90_def_dim(ncid, nm//'_'//trim(sfx), shp(k), d(k)))
+            call ckp_chk(nf90_def_dim(ncid, nm//'_'//trim(sfx), shp(k), d(k)))
         enddo
-        call check(nf90_def_var(ncid, nm, NF90_DOUBLE, d, vid))
+        call ckp_chk(nf90_def_var(ncid, nm, NF90_DOUBLE, d, vid))
     else
-        call check(nf90_inq_varid(ncid, nm, vid))
+        call ckp_chk(nf90_inq_varid(ncid, nm, vid))
         if (mode == 3) then
-            call check(nf90_inquire_variable(ncid, vid, dimids=dids))
+            call ckp_chk(nf90_inquire_variable(ncid, vid, dimids=dids))
             do k = 1, size(shp)
-                call check(nf90_inquire_dimension(ncid, dids(k), len=ln))
+                call ckp_chk(nf90_inquire_dimension(ncid, dids(k), len=ln))
                 if (ln /= shp(k)) then
                     write(*,*) 'checkpoint: ', nm, ' dim ', k, ' is ', ln, ' in the file, ', shp(k), ' in this run'
                     stop 15
@@ -66,8 +78,8 @@ subroutine ckp_v1(ncid, mode, nm, a)
     integer :: vid
     if (size(a) == 0) return
     call ckp_core(ncid, mode, nm, shape(a), vid)
-    if (mode == 2) call check(nf90_put_var(ncid, vid, a))
-    if (mode == 3) call check(nf90_get_var(ncid, vid, a))
+    if (mode == 2) call ckp_chk(nf90_put_var(ncid, vid, a))
+    if (mode == 3) call ckp_chk(nf90_get_var(ncid, vid, a))
 end subroutine ckp_v1
 
 subroutine ckp_v2(ncid, mode, nm, a)
@@ -77,8 +89,8 @@ subroutine ckp_v2(ncid, mode, nm, a)
     integer :: vid
     if (size(a) == 0) return
     call ckp_core(ncid, mode, nm, shape(a), vid)
-    if (mode == 2) call check(nf90_put_var(ncid, vid, a))
-    if (mode == 3) call check(nf90_get_var(ncid, vid, a))
+    if (mode == 2) call ckp_chk(nf90_put_var(ncid, vid, a))
+    if (mode == 3) call ckp_chk(nf90_get_var(ncid, vid, a))
 end subroutine ckp_v2
 
 subroutine ckp_v3(ncid, mode, nm, a)
@@ -88,17 +100,17 @@ subroutine ckp_v3(ncid, mode, nm, a)
     integer :: vid
     if (size(a) == 0) return
     call ckp_core(ncid, mode, nm, shape(a), vid)
-    if (mode == 2) call check(nf90_put_var(ncid, vid, a))
-    if (mode == 3) call check(nf90_get_var(ncid, vid, a))
+    if (mode == 2) call ckp_chk(nf90_put_var(ncid, vid, a))
+    if (mode == 3) call ckp_chk(nf90_get_var(ncid, vid, a))
 end subroutine ckp_v3
 
 subroutine ckp_ai(ncid, mode, nm, v)
     integer, intent(in) :: ncid, mode, v(:)
     character(len=*), intent(in) :: nm
     integer :: f(size(v))
-    if (mode == 1) call check(nf90_put_att(ncid, NF90_GLOBAL, nm, v))
+    if (mode == 1) call ckp_chk(nf90_put_att(ncid, NF90_GLOBAL, nm, v))
     if (mode == 3) then
-        call check(nf90_get_att(ncid, NF90_GLOBAL, nm, f))
+        call ckp_chk(nf90_get_att(ncid, NF90_GLOBAL, nm, f))
         if (any(f /= v)) then
             write(*,*) 'checkpoint mismatch in ', nm, ': file has ', f, ', this run has ', v
             stop 15
@@ -111,9 +123,9 @@ subroutine ckp_ad(ncid, mode, nm, v)
     real(kind=8), intent(in) :: v
     character(len=*), intent(in) :: nm
     real(kind=8) :: f(1)
-    if (mode == 1) call check(nf90_put_att(ncid, NF90_GLOBAL, nm, (/ v /)))
+    if (mode == 1) call ckp_chk(nf90_put_att(ncid, NF90_GLOBAL, nm, (/ v /)))
     if (mode == 3) then
-        call check(nf90_get_att(ncid, NF90_GLOBAL, nm, f))
+        call ckp_chk(nf90_get_att(ncid, NF90_GLOBAL, nm, f))
         if (f(1) /= v) then
             write(*,*) 'checkpoint mismatch in ', nm, ': file has ', f(1), ', this run has ', v
             stop 15
@@ -129,7 +141,7 @@ subroutine ckp_walk(ncid, mode, nrec, nprof, sc, ii)
     nf = nftnd(1:ntotft)
     ! attributes: compared on read, a mismatch is a different run
     call ckp_ai(ncid, mode, 'cycle', (/ icstart /))
-    if (mode == 1) call check(nf90_put_att(ncid, NF90_GLOBAL, 'eqquasi_version', EQQUASI_VERSION))
+    if (mode == 1) call ckp_chk(nf90_put_att(ncid, NF90_GLOBAL, 'eqquasi_version', EQQUASI_VERSION))
     if (mode == 3) call ckp_version(ncid)
     call ckp_ai(ncid, mode, 'numnp', (/ numnp /))
     call ckp_ai(ncid, mode, 'numel', (/ numel /))
@@ -150,23 +162,23 @@ subroutine ckp_walk(ncid, mode, nrec, nprof, sc, ii)
     call ckp_ad(ncid, mode, 'far_norm_load_vel', far_norm_load_vel)
     call ckp_ad(ncid, mode, 'xi_gamma', xi_gamma)
     if (mode == 1) then
-        call check(nf90_put_att(ncid, NF90_GLOBAL, 'par_nstep', (/ nstep /)))
-        call check(nf90_def_dim(ncid, 'nscalars', size(sc), did))
-        call check(nf90_def_var(ncid, 'scalars', NF90_DOUBLE, (/ did /), vid))
-        call check(nf90_def_dim(ncid, 'nints', size(ii), did))
-        call check(nf90_def_var(ncid, 'ints', NF90_INT, (/ did /), vid))
+        call ckp_chk(nf90_put_att(ncid, NF90_GLOBAL, 'par_nstep', (/ nstep /)))
+        call ckp_chk(nf90_def_dim(ncid, 'nscalars', size(sc), did))
+        call ckp_chk(nf90_def_var(ncid, 'scalars', NF90_DOUBLE, (/ did /), vid))
+        call ckp_chk(nf90_def_dim(ncid, 'nints', size(ii), did))
+        call ckp_chk(nf90_def_var(ncid, 'ints', NF90_INT, (/ did /), vid))
     endif
     if (mode == 2) then
-        call check(nf90_inq_varid(ncid, 'scalars', vid))
-        call check(nf90_put_var(ncid, vid, sc))
-        call check(nf90_inq_varid(ncid, 'ints', vid))
-        call check(nf90_put_var(ncid, vid, ii))
+        call ckp_chk(nf90_inq_varid(ncid, 'scalars', vid))
+        call ckp_chk(nf90_put_var(ncid, vid, sc))
+        call ckp_chk(nf90_inq_varid(ncid, 'ints', vid))
+        call ckp_chk(nf90_put_var(ncid, vid, ii))
     endif
     if (mode == 3) then
-        call check(nf90_inq_varid(ncid, 'scalars', vid))
-        call check(nf90_get_var(ncid, vid, sc))
-        call check(nf90_inq_varid(ncid, 'ints', vid))
-        call check(nf90_get_var(ncid, vid, ii))
+        call ckp_chk(nf90_inq_varid(ncid, 'scalars', vid))
+        call ckp_chk(nf90_get_var(ncid, vid, sc))
+        call ckp_chk(nf90_inq_varid(ncid, 'ints', vid))
+        call ckp_chk(nf90_get_var(ncid, vid, ii))
     endif
     ! live arrays, whole
     call ckp_var(ncid, mode, 'resu', resu)
@@ -179,6 +191,7 @@ subroutine ckp_walk(ncid, mode, nrec, nprof, sc, ii)
     call ckp_var(ncid, mode, 'fric', fric)
     call ckp_var(ncid, mode, 'slp4fri', slp4fri)
     call ckp_var(ncid, mode, 'fltslp', fltslp)
+    call ckp_var(ncid, mode, 'fnft', fnft)
     ! buffers indexed by step: columns 1:nrec only
     call ckp_var(ncid, mode, 'globaldat', globaldat(:,1:nrec))
     call ckp_var(ncid, mode, 'peakSlipRatePerFault', peakSlipRatePerFault(:,1:nrec))
@@ -205,7 +218,7 @@ subroutine ckp_version(ncid)
     integer, intent(in) :: ncid
     character(len=64) :: v
     v = ''
-    call check(nf90_get_att(ncid, NF90_GLOBAL, 'eqquasi_version', v))
+    call ckp_chk(nf90_get_att(ncid, NF90_GLOBAL, 'eqquasi_version', v))
     if (trim(v) /= EQQUASI_VERSION) then
         write(*,*) 'checkpoint mismatch in eqquasi_version: file has ', trim(v), ', this run has ', EQQUASI_VERSION
         stop 15
@@ -278,11 +291,11 @@ subroutine netcdf_write_checkpoint(itDone)
             tdynaend, tcheck, fluid_pwell, dble(s2t_far_nacc), dble(b1), dble(b2) /)
     ii = (/ itDone, status0, status1, nProfRec /)
     lastNcPath = tmp
-    call check(nf90_create(trim(tmp), NF90_CLOBBER, ncid))
+    call ckp_chk(nf90_create(trim(tmp), NF90_CLOBBER, ncid))
     call ckp_walk(ncid, 1, itDone, nProfRec, sc, ii)
-    call check(nf90_enddef(ncid))
+    call ckp_chk(nf90_enddef(ncid))
     call ckp_walk(ncid, 2, itDone, nProfRec, sc, ii)
-    call check(nf90_close(ncid))
+    call ckp_chk(nf90_close(ncid))
     call rename(trim(tmp), trim(fin), st)
     if (st /= 0) then
         write(*,*) 'checkpoint: rename of ', trim(tmp), ' failed'
@@ -299,18 +312,18 @@ subroutine netcdf_read_checkpoint(itDone)
     character(len=512) :: fin
     fin = trim(outDir)//'checkpoint.r.nc'
     lastNcPath = fin
-    call check(nf90_open(trim(fin), NF90_NOWRITE, ncid))
-    call check(nf90_inq_varid(ncid, 'ints', vid))
-    call check(nf90_get_var(ncid, vid, ii))
+    call ckp_chk(nf90_open(trim(fin), NF90_NOWRITE, ncid))
+    call ckp_chk(nf90_inq_varid(ncid, 'ints', vid))
+    call ckp_chk(nf90_get_var(ncid, vid, ii))
     itDone = ii(1)
-    call check(nf90_get_att(ncid, NF90_GLOBAL, 'par_nstep', nst))
+    call ckp_chk(nf90_get_att(ncid, NF90_GLOBAL, 'par_nstep', nst))
     if (nstep < itDone) then
         write(*,*) 'checkpoint: cannot resume past nstep: checkpoint at step ', itDone, ', par.nstep = ', nstep
         stop 15
     endif
     if (nst(1) /= nstep) write(*,*) 'checkpoint: note: nstep was ', nst(1), ' when written, resuming with ', nstep
     call ckp_walk(ncid, 3, itDone, ii(4), sc, ii)
-    call check(nf90_close(ncid))
+    call ckp_chk(nf90_close(ncid))
     time = sc(1); dtev = sc(2); dtev1 = sc(3); pma = sc(4); maxSlipRate = sc(5)
     totMomRate = sc(6); totMomRateVW = sc(7); totRuptArea = sc(8); totTaoRuptArea = sc(9)
     totSlipRuptArea = sc(10); t_end_status = sc(11); t_start_status = sc(12)

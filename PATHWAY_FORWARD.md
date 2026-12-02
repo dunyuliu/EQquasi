@@ -687,6 +687,30 @@ build, run and traps are in `CLAUDE.md`.
    any per-node reference; rule 9b and the rule 14b `runs/` carve-out;
    the operator-build batch-size option name; rows 3 and 4; the `v(7)`
    NaN-flag hook; any default change.
+   Owner, 2026-12-02 14:36 to 14:40 CST: "self pace" and then "make best
+   decisions and march forward" (both verbatim.) Read as (a reading): a
+   delegation. Questions that the daily brief would have put to the
+   owner are now decided by the run itself at its best judgment,
+   normally the recommended option, and the work proceeds without
+   waiting. Each such decision is written on this board when it is
+   made, marked "decided under the 2026-12-02 delegation", with the
+   options, the reason and how to undo it, and is listed in the next
+   daily brief so the owner can reverse it. This covers: new parameter,
+   option, file and test names (rule 1 is met by this word, name
+   stated on the row before use); tolerances and floors, with their
+   measurement; regenerating or adding reference files under rule 8b
+   when the change is shown correct; rule amendments proposed on the
+   row; the order of work; further specialist dispatches, including
+   the research-grade implementer when a row needs it. It does NOT
+   cover, and these still wait for the owner: a major version bump, a
+   package publish, a moved or force-updated tag; raising the Vista
+   ceiling of 150 SU; anything outside this repository; work the owner
+   explicitly paused (row 3, the BP8 hunt, "pause it") and row 4 that
+   depends on it; a default that changes the results of users'
+   existing cases (for example per-node time stepping as the default,
+   row 6 step 3), which is prepared and measured but switched only on
+   the owner's word; deleting evidence the board cites. The privacy
+   and naming rules are unchanged.
    (h) end state, owner 2026-11-13: "in the end, mumps is a choice o petcs".
    One PETSc time loop; MUMPS, BDDC and AMG are solver choices inside it and
    `solveTimeLoopMUMPS.f90` retires. Before it retires: PETSc-with-MUMPS

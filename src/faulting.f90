@@ -436,8 +436,11 @@ do ift = 1, ntotft
                 fric(FR_TSTK,i,ift) = tstk0
                 fric(FR_TDIP,i,ift) = tdip0
                 fric(FR_TNRM,i,ift) = tnrm0
+                ! The two sides share v_trial by mass, as in the frictional
+                ! branch: master mslav/mtotl, slave mmast/mtotl, so the relative
+                ! rate is v_trial for unequal masses too (a dipping fault).
                 slipratemast=(v_trial)*mslav/(mmast+mslav)
-                sliprateslav=-(v_trial)*mslav/(mmast+mslav)
+                sliprateslav=-(v_trial)*mmast/(mmast+mslav)
                 v_s_new_mast=slipratemast
                 v_d_new_mast=0.0d0
                 v_s_new_slav=sliprateslav

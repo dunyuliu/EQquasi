@@ -722,6 +722,14 @@ build, run and traps are in `CLAUDE.md`.
    row 4, a results-changing default), "clear" is read as bringing it to
    a single stated owner decision, not as deciding it. Budget
    unchanged: no end date, self-paced.
+   Owner, 2026-12-02 15:20 CST: "clear them one by one." (verbatim.)
+   Read as (a reading): the items are worked in sequence, one at a
+   time, each brought to its close (merged through its gate, or closed
+   with its reason) before the next is started, in an order stated on
+   this row; work is not spread across many open items at once. A
+   long gate or run of the current item may have the next item's
+   preparation beside it only where that does not open another
+   unfinished pull request.
    (h) end state, owner 2026-11-13: "in the end, mumps is a choice o petcs".
    One PETSc time loop; MUMPS, BDDC and AMG are solver choices inside it and
    `solveTimeLoopMUMPS.f90` retires. Before it retires: PETSc-with-MUMPS

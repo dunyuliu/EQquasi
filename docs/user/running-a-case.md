@@ -132,6 +132,28 @@ both pinned to the same first cores and each runs at about half speed;
 less than you might expect, because the direct solve does not distribute
 well (see [Performance](performance.md)).
 
+### Run-to-run reproducibility
+
+A run on one MPI rank is bit-reproducible: two runs of the same binary, case
+and input give identical `global.dat` and station files (measured on BP5
+coarse over 20000 steps, and on BP7 over 400 steps, solver 1 and solver 4).
+A run on two or more ranks is not. The direct solver's parallel scheduling
+changes the last bits of the solution from run to run, so two identical
+launches differ at round-off, and the difference can grow where the cycle is
+sensitive (for BP5 coarse on 2 ranks the largest relative difference in
+`global.dat` was about 1e-5 after 20000 steps). Changing the number of ranks
+changes the answer at the same level (about 1.4e-14 over 3000 steps of BP5
+coarse, 4 ranks against 2). Station entries near zero (far-field velocities of
+order 1e-17 m/s) can differ in sign.
+
+Plan comparisons accordingly: compare multi-rank runs to a reference with a
+tolerance above this noise floor, never bit for bit, and generate a new
+reference on one rank. One rank costs about 1.4 times (solver 1) to 1.8 times
+(solver 4) the step time of two ranks on BP7. Setting
+`PETSC_OPTIONS=-mat_mumps_icntl_28 1` removes the noise only for BP5 with
+solver 4 on two ranks; it does not at four ranks, with solvers 2 and 3, or on
+BP7, so it is not a general remedy.
+
 ### On a cluster
 
 On TACC Lonestar6 the installer records `ibrun` as the launcher. Submit the

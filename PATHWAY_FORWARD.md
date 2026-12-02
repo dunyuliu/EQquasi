@@ -652,6 +652,41 @@ build, run and traps are in `CLAUDE.md`.
    and questions go to the daily brief. The phrase "the grand goals" is
    NOT adopted as scope: this repository's board, rule book and docs
    define no such goals and the owner has not said here what they are.
+   Owner, 2026-12-02 12:34 CST, answering the daily brief of 2026-11-26
+   09:37 CST (unanswered until now): "go as suggested" (verbatim.) The
+   brief's three questions were: "1. Time-loop fixes: A) take both
+   (recommended); B) decide separately. Land the station-velocity
+   divisor fix and regenerate three references' velocity columns. Keep
+   the Newton abort and repair its safeguard, which halves the slip
+   rate without a floor. 2. RK45: A) one more implementer dispatch for
+   its 1 blocker and 5 majors, with the four `par.rk_*` tolerance names
+   (recommended); B) park it. 3. Tests and references: A) take the
+   recommendations (recommended); B) one by one. Document the
+   multi-rank noise floor and use 1 rank for new references. Gate the
+   full-cycle metrics test with a tolerance class measured on the
+   existing references. Build `par.checkpoint_every`. Generate the
+   bp1002 zone reference. Sweep the per-node cap." Read as (a reading):
+   the recommended option A of each. (1) Draft PR 277 lands, and the
+   `srfst` velocity columns of the three references it changes (bp5
+   fast, dip90, bp7 fast) are regenerated under rule 8b, each shown to
+   differ only as the 2026-11-24 diagnosis says; the Newton cap keeps
+   aborting and the update's safeguard is repaired (a bracketed or
+   log-space solve), a gated `src/` change. (2) One more dispatch of
+   the research-grade implementer on the RK45 branch for the audit's
+   blocker and five majors; the names `par.rk_rtol`, `par.rk_atol_slip`,
+   `par.rk_atol_state` and `par.rk_safety` are agreed (rule 1); RK45
+   stays an option, not a default. (3) Owner questions 5 and 6 as
+   recommended: the metrics test is gated with a tolerance class
+   measured on the committed references (PR 294 gains its e2e caller);
+   the multi-rank noise floor is documented and new references are
+   generated at 1 rank; `par.checkpoint_every` is agreed (rule 1) for
+   issue 272, step 1 only (no operator save); the bp1002 zone
+   reference is generated under rule 8b; the per-node cap is swept
+   over 0.1, 0.2 and 0.3 as a measurement. NOT decided, because the
+   brief as put did not name them: the per-node cap value itself and
+   any per-node reference; rule 9b and the rule 14b `runs/` carve-out;
+   the operator-build batch-size option name; rows 3 and 4; the `v(7)`
+   NaN-flag hook; any default change.
    (h) end state, owner 2026-11-13: "in the end, mumps is a choice o petcs".
    One PETSc time loop; MUMPS, BDDC and AMG are solver choices inside it and
    `solveTimeLoopMUMPS.f90` retires. Before it retires: PETSc-with-MUMPS

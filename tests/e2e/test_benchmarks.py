@@ -422,6 +422,40 @@ def test_newton_iteration_cap_aborts_with_node_residual_and_step():
 
 
 @pytest.mark.e2e_fast
+def test_newton_safeguard_converges_where_halving_failed():
+    """v1.24.16 repaired the Newton safeguard in src/faulting.f90: after
+    ivmax/2 iterations a step that leaves the bracket (vtmp <= 0) is replaced
+    by the log-space Newton step, which decreases monotonically to the root.
+    The first ivmax/2 iterations keep the old halving bit for bit.
+
+    Planted case: test.stepover.qdc.con.1000 with par.xi = 0.2 and
+    par.xi_gamma = pi/4. v1.24.15 aborted it at step 1 (exit 253, "DID NOT
+    CONVERGE": halving alone never reached the exit test). The solve must now
+    converge at step 1 and past it. This case then stops at t = 2.6e7 s on the
+    separate "EFFECTIVE NORMAL STRESS IS NO LONGER COMPRESSIVE" abort (code
+    508, a physical failure with its own diagnostic), so the only accepted
+    non-zero exit is that one.
+    """
+    import math
+    compset = "test.stepover.qdc.con.1000"
+    workdir = os.path.join(WORK_ROOT, "e2e.newton_safeguard")
+    e = C.env()
+    shutil.rmtree(workdir, ignore_errors=True)
+    subprocess.run([str(ROOT / "scripts" / "create.newcase"), workdir, compset],
+                   cwd=str(ROOT), env=e, check=True, capture_output=True)
+    with open(os.path.join(workdir, "user_defined_params.py"), "a") as f:
+        f.write(f"par.xi = 0.2\npar.xi_gamma = {math.pi / 4!r}\n")
+    subprocess.run(["./case.setup"], cwd=workdir, env=e, check=True, capture_output=True)
+    r = subprocess.run(["bash", "run.sh"], cwd=workdir, env=e, capture_output=True,
+                       text=True, timeout=900)
+    out = r.stdout + r.stderr
+    assert "NEWTON-RAPHSON DID NOT CONVERGE" not in out, out[-3000:]
+    if r.returncode != 0:
+        assert r.returncode == 508 % 256, f"run.sh exit {r.returncode}\n{out[-3000:]}"
+        assert "EFFECTIVE NORMAL STRESS IS NO LONGER COMPRESSIVE" in out, out[-3000:]
+
+
+@pytest.mark.e2e_fast
 def test_xi_gamma_per_node_step_runs_and_matches_eq15():
     """par.xi_gamma (v1.23.0) runs the per-node time-step factor of Lapusta et
     al. (2000), eq. 15, in src/faulting.f90 -- the real Fortran path, not a

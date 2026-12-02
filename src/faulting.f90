@@ -308,8 +308,13 @@ do ift = 1, ntotft
                     
                     vtmp = v_trial -  rsfeq / drsfeqdv ! v_n+1 = v_n - f(v_n)/f'(v_n+1)
                     
-                    if(vtmp <= 0.0d0) then ! avoid negative slip_rate
-                        v_trial = v_trial/2.0d0
+                    if(vtmp <= 0.0d0) then ! Newton step left the bracket; here rsfeq > 0, the root is below v_trial
+                        if (iv <= ivmax/2) then
+                            v_trial = v_trial/2.0d0
+                        else
+                            ! f(v) concave increasing; f(exp(u)) convex in u: log-space Newton v*exp(-f/(v f')) decreases monotonically to the root and cannot cross it
+                            v_trial = max(v_trial*exp(-rsfeq/(v_trial*drsfeqdv)), tiny(v_trial))
+                        endif
                     else
                         v_trial = vtmp ! renew v_n with v_n+1
                     endif                

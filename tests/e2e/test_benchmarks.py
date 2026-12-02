@@ -1484,3 +1484,262 @@ def test_dd_profile_series_non_finite_reference_is_a_failure_naming_file_and_col
         np.savetxt(p, np.array([[1.0, 0.1, 0.0, 5.0, 0.0], [2.0, 0.2, 0.0, 6.0, tdip]]))
     ok, msg = _dd_profile_series(g, r)
     assert not ok and "p1output.txt" in msg and "column 5" in msg, f"ok={ok}, msg={msg!r}"
+
+
+# ---- par.checkpoint_every (v1.25.0, issue #272) -------------------------------
+# A run resumed from scratch/checkpoint.r.nc must reproduce, bit for bit, the
+# result/cycle0 of the same run left uninterrupted. Compset test.bp5.qdc.2000,
+# one MPI rank, par.solver 1, 101 steps.
+
+CKP_COMPSET = "test.bp5.qdc.2000"
+CKP_NSTEP = 101
+# Wall-clock and timestamp fields of runInfo.json; every other field must match.
+CKP_RUNINFO_VOLATILE = {"run_timestamp", "time_loop_seconds", "factorization_seconds",
+                        "seconds_per_step"}
+
+
+def _ckp_env():
+    e = C.env()
+    e["OPENBLAS_NUM_THREADS"] = e["MKL_NUM_THREADS"] = "1"
+    return e
+
+
+def _ckp_run(cmd, cwd, timeout, log=None):
+    """Run cmd in its own process group; on timeout kill the whole group (an
+    MPI launcher leaves ranks behind otherwise) and fail. Returns (rc, output)."""
+    import signal
+    p = subprocess.Popen(cmd, cwd=cwd, env=_ckp_env(), stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    try:
+        out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        pytest.fail(f"{cmd} in {cwd} exceeded {timeout} s")
+    if log:
+        with open(log, "w") as f:
+            f.write(out)
+    return p.returncode, out
+
+
+def _ckp_create(name, extra):
+    """New case in scratch/e2e.ckpt_<name> with par overrides `extra` appended
+    to user_defined_params.py; case.setup is not run."""
+    workdir = os.path.join(WORK_ROOT, f"e2e.ckpt_{name}")
+    shutil.rmtree(workdir, ignore_errors=True)
+    subprocess.run([str(ROOT / "scripts" / "create.newcase"), workdir, CKP_COMPSET],
+                   cwd=str(ROOT), env=C.env(), check=True, capture_output=True)
+    with open(os.path.join(workdir, "user_defined_params.py"), "a") as f:
+        f.write("par.HPC_ncpu = 1\npar.solver = 1\n" + extra)
+    return workdir
+
+
+def _ckp_setup(workdir, *args):
+    return _ckp_run(["python3", "./case.setup", *args], workdir, 300)
+
+
+def _ckp_new(name, nstep, every):
+    workdir = _ckp_create(name, f"par.nstep = {nstep}\npar.checkpoint_every = {every}\n")
+    rc, out = _ckp_setup(workdir)
+    assert rc == 0, f"case.setup exit {rc}\n{out[-3000:]}"
+    return workdir
+
+
+def _ckp_phase1(workdir, timeout=600):
+    """Run the binary line of run.sh directly with scratch/currentcycle.txt = 1:
+    run.sh deletes the checkpoint when a run succeeds, so it cannot make one."""
+    lines = open(os.path.join(workdir, "run.sh")).read().splitlines()
+    head = [l for l in lines if l.startswith(("export OMP", "MPIRUN"))]
+    binl = [l for l in lines if l.startswith("  $MPIRUN ")]
+    assert len(binl) == 1, f"expected one launcher line in run.sh, found {binl}"
+    for d in ("scratch", "result", "log"):
+        os.makedirs(os.path.join(workdir, d), exist_ok=True)
+    with open(os.path.join(workdir, "scratch", "currentcycle.txt"), "w") as f:
+        f.write("1\n")
+    script = "\n".join(head + [binl[0].split(" 2>&1")[0]])
+    return _ckp_run(["bash", "-c", script], workdir, timeout,
+                    log=os.path.join(workdir, "log", "phase1.log"))
+
+
+def _ckp_it(workdir):
+    import netCDF4
+    with netCDF4.Dataset(os.path.join(workdir, "scratch", "checkpoint.r.nc")) as d:
+        return int(d.variables["ints"][0])
+
+
+def _ckp_nc_diff(a, b):
+    """(first differing variable or None, largest |a-b| over differing variables)."""
+    import netCDF4
+    import numpy as np
+    first, worst = None, 0.0
+    with netCDF4.Dataset(a) as x, netCDF4.Dataset(b) as y:
+        x.set_auto_mask(False)
+        y.set_auto_mask(False)
+        if sorted(x.variables) != sorted(y.variables):
+            return "variable list", float("inf")
+        for v in sorted(x.variables):
+            p, q = x.variables[v][...], y.variables[v][...]
+            if np.array_equal(p, q):
+                continue
+            first = first or v
+            if p.shape != q.shape or p.dtype.kind not in "fiu":
+                worst = float("inf")
+            else:
+                dd = np.abs(p.astype(float) - q.astype(float))
+                worst = max(worst, float("inf") if np.isnan(dd).any() else float(dd.max()))
+    return first, worst
+
+
+def _ckp_compare(ref, run, it):
+    """Fail naming the first differing file and the largest absolute difference."""
+    import numpy as np
+    rd, wd = os.path.join(ref, "result", "cycle0"), os.path.join(run, "result", "cycle0")
+    rf, wf = set(os.listdir(rd)), set(os.listdir(wd))
+    snap = re.compile(r"(?:fault|disp)\.(\d+)\.nc$")
+    extra = sorted(wf - rf)
+    # <= it: a run that ends at step it (nstep reached) writes its step-it snapshot
+    allowed = [f for f in extra if snap.match(f) and int(snap.match(f).group(1)) <= it]
+    assert not (rf - wf), f"files missing from the resumed run: {sorted(rf - wf)}"
+    assert extra == allowed, (f"unexpected files in the resumed run: {sorted(set(extra) - set(allowed))}; "
+                              f"only step snapshots up to the checkpoint step {it} may be extra "
+                              f"(allowed here: {allowed})")
+    # an empty comparison passes whatever the code does (rule 2)
+    need = {"global.dat", "fault.r.nc", "disp.r.nc", "fault.00101.nc", "disp.00101.nc", "runInfo.json",
+            "p1output.txt", "p2output.txt", "peak_sliprate_per_fault.dat"}
+    assert need <= rf, f"reference lacks {sorted(need - rf)}"
+    bad = []   # (file, what, largest |diff|, or None when not a number)
+    for f in sorted(rf):
+        a, b = os.path.join(rd, f), os.path.join(wd, f)
+        if f == "runInfo.json":
+            ja, jb = json.load(open(a)), json.load(open(b))
+            d = sorted(k for k in set(ja) | set(jb) if k not in CKP_RUNINFO_VOLATILE and ja.get(k) != jb.get(k))
+            if d:
+                bad.append((f, f"fields {d}: {[ja.get(k) for k in d]} vs {[jb.get(k) for k in d]}", None))
+        elif f.endswith(".nc"):
+            v, w = _ckp_nc_diff(a, b)
+            if v:
+                bad.append((f, f"variable {v}", w))
+        else:
+            ba, bb = open(a, "rb").read(), open(b, "rb").read()
+            assert len(ba) > 0, f"reference {f} is empty"
+            if ba != bb:
+                try:
+                    w = float(np.max(np.abs(np.loadtxt(a, ndmin=2) - np.loadtxt(b, ndmin=2))))
+                except ValueError:
+                    w = float("inf")
+                bad.append((f, "bytes differ", w))
+    nums = [x[2] for x in bad if x[2] is not None]
+    assert not bad, (f"resumed run differs from the reference in {len(bad)} file(s); first: "
+                     f"{bad[0][0]} ({bad[0][1]}); largest absolute difference "
+                     f"{max(nums) if nums else 'n/a'}; all: {bad}")
+
+
+@pytest.fixture(scope="module")
+def ckp_reference():
+    workdir = _ckp_new("ref", CKP_NSTEP, 0)
+    rc, out = _ckp_run(["bash", "run.sh"], workdir, 900)
+    assert rc == 0, f"reference run.sh exit {rc}\n{out[-3000:]}"
+    return workdir
+
+
+@pytest.mark.e2e_fast
+@pytest.mark.parametrize("style", ["stop_then_nstep_raised", "sigkill"])
+def test_checkpoint_resume_is_bit_identical(ckp_reference, style):
+    """A cycle resumed from its mid-cycle checkpoint reproduces the
+    uninterrupted run's result/cycle0 exactly (par.checkpoint_every, #272).
+    stop_then_nstep_raised: a 40-step run with checkpoints every 20 ends at
+    step 40; par.nstep is raised to 101 (case.setup --force, which leaves
+    scratch/ alone) and run.sh resumes. sigkill: run.sh is killed (process
+    group, SIGKILL) as soon as its first checkpoint appears, then rerun."""
+    import signal
+    import time
+    if style == "stop_then_nstep_raised":
+        workdir = _ckp_new("resumeA", 40, 20)
+        rc, out = _ckp_phase1(workdir)
+        assert rc == 0, f"phase 1 exit {rc}\n{out[-3000:]}"
+        it = _ckp_it(workdir)
+        assert it == 40, f"checkpoint step {it}, expected 40"
+        with open(os.path.join(workdir, "user_defined_params.py"), "a") as f:
+            f.write(f"par.nstep = {CKP_NSTEP}\n")
+        rc, out = _ckp_setup(workdir, "--force")
+        assert rc == 0, f"case.setup --force exit {rc}\n{out[-3000:]}"
+        assert os.path.exists(os.path.join(workdir, "scratch", "checkpoint.r.nc")), \
+            "case.setup --force removed the checkpoint"
+    else:
+        workdir = _ckp_new("resumeB", CKP_NSTEP, 30)
+        ck = os.path.join(workdir, "scratch", "checkpoint.r.nc")
+        os.makedirs(os.path.join(workdir, "log"), exist_ok=True)
+        with open(os.path.join(workdir, "log", "killed.log"), "w") as logf:
+            p = subprocess.Popen(["bash", "run.sh"], cwd=workdir, env=_ckp_env(), stdout=logf,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+            deadline = time.time() + 600
+            while not os.path.exists(ck):
+                if p.poll() is not None or time.time() > deadline:
+                    if p.poll() is None:
+                        os.killpg(p.pid, signal.SIGKILL)
+                    pytest.fail(f"no checkpoint appeared (run.sh exit {p.poll()})")
+                time.sleep(0.002)
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+        it = _ckp_it(workdir)
+        assert 0 < it < CKP_NSTEP, f"killed run's checkpoint step {it} is not inside (0, {CKP_NSTEP})"
+    rc, out = _ckp_run(["bash", "run.sh"], workdir, 900)
+    assert rc == 0, f"resumed run.sh exit {rc}\n{out[-3000:]}"
+    assert "resuming cycle" in out, f"run.sh did not resume:\n{out[:1500]}"
+    assert not os.path.exists(os.path.join(workdir, "result", "cycle0", "checkpoint.r.nc")), \
+        "checkpoint.r.nc was left in result/cycle0"
+    _ckp_compare(ckp_reference, workdir, it)
+
+
+@pytest.mark.e2e_fast
+@pytest.mark.parametrize("solver", [3, 4])
+def test_checkpoint_every_refused_for_solvers_3_and_4(solver):
+    workdir = _ckp_create(f"refuse{solver}", f"par.nstep = 5\npar.solver = {solver}\npar.checkpoint_every = 5\n")
+    rc, out = _ckp_setup(workdir)
+    assert rc != 0, f"case.setup accepted checkpoint_every with solver {solver}"
+    assert "implemented for par.solver 1 and 2 only (issue #272)" in out, out[-1500:]
+
+
+@pytest.fixture(scope="module")
+def ckp_stub():
+    """A tiny solver-1 case stopped at step 20 with its checkpoint left in scratch/."""
+    workdir = _ckp_new("stub", 20, 10)
+    rc, out = _ckp_phase1(workdir)
+    assert rc == 0, f"stub phase 1 exit {rc}\n{out[-3000:]}"
+    assert _ckp_it(workdir) == 20
+    return workdir
+
+
+def _ckp_copy(src, name):
+    dst = os.path.join(WORK_ROOT, f"e2e.ckpt_{name}")
+    shutil.rmtree(dst, ignore_errors=True)
+    shutil.copytree(src, dst)
+    return dst
+
+
+@pytest.mark.e2e_fast
+def test_checkpoint_cycle_mismatch_exits_15(ckp_stub):
+    import netCDF4
+    import numpy as np
+    workdir = _ckp_copy(ckp_stub, "mismatch")
+    with netCDF4.Dataset(os.path.join(workdir, "scratch", "checkpoint.r.nc"), "r+") as d:
+        assert int(np.ravel(d.getncattr("cycle"))[0]) == 1
+        d.setncattr("cycle", np.array([2], dtype=np.int32))
+    rc, out = _ckp_run(["bash", "run.sh"], workdir, 300)
+    assert rc == 15, f"exit {rc}, expected 15\n{out[-2000:]}"
+    assert "checkpoint mismatch in cycle" in out, out[-2000:]
+
+
+@pytest.mark.e2e_fast
+def test_checkpoint_stale_with_every_zero_aborts(ckp_stub):
+    workdir = _ckp_copy(ckp_stub, "stale")
+    model = os.path.join(workdir, "input", "model.txt")
+    lines = open(model).read().splitlines()
+    kept = [l for l in lines if not l.startswith("checkpoint_every")]
+    assert len(kept) == len(lines) - 1, "model.txt has no checkpoint_every line to remove"
+    with open(model, "w") as f:
+        f.write("\n".join(kept) + "\n")
+    # run.sh's own launcher line and flags: a plain mpirun can hang after the abort
+    rc, out = _ckp_phase1(workdir, timeout=300)
+    assert rc != 0, f"stale checkpoint with checkpoint_every 0 did not abort\n{out[-2000:]}"
+    assert "stale checkpoint with par.checkpoint_every = 0" in out, out[-2000:]

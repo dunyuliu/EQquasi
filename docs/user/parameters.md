@@ -140,6 +140,10 @@ Every entry below is an attribute of the `parameters` class in `scripts/defaultP
 
   Every nt_out time steps, disp of the whole model and on-fault variables will be written out in netCDF format.
 
+* **`checkpoint_every`** -- default `0`
+
+  steps between mid-cycle checkpoints (scratch/checkpoint.r.nc); 0 = off. Solvers 1 and 2 only. Exact resume at KSPPREONLY+PCCHOLESKY.
+
 * **`bp`** -- default `5`
 
   currently supported cases 5 (SCEC-BP5) 1001 (GM-cycle)

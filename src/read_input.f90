@@ -237,6 +237,23 @@ subroutine readmodel
                 backspace(1002)
             endif
         endif
+        ! Mid-cycle checkpoint interval (1.25, issue 272). KEYWORD line
+        ! 'checkpoint_every <N>' after xi_gamma and before faultgeom; absent
+        ! -> put the line back, 0 = off. Written by case.setup only when N > 0.
+        checkpoint_every = 0
+        read(1002,'(A)',iostat=ios) capsLine
+        if (ios == 0) then
+            if (index(adjustl(capsLine), 'checkpoint_every') == 1) then
+                capsLine = adjustl(capsLine)
+                read(capsLine(17:),*,iostat=iosCaps) checkpoint_every
+                if (iosCaps /= 0 .or. checkpoint_every < 0) then
+                    write(*,*) 'model.txt: expected "checkpoint_every <integer >= 0>", got: ', trim(capsLine)
+                    stop 14
+                endif
+            else
+                backspace(1002)
+            endif
+        endif
         ! Optional per-fault geometry block, one line per fault:
         !   xlo xhi ycoor zlo zhi   (meters)
         ! Appended after the bp8 block and read with iostat so a model.txt

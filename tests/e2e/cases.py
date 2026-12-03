@@ -94,10 +94,9 @@ CASES = [
     # Row-7 zoning experiment (PATHWAY_FORWARD, owner decision 2026-09-24):
     # bp1002 with the VW patch held fixed in area and distance from the
     # step-over while the segments are made unequal (A 57.5 km, B 102.5 km).
-    # UNVERIFIED: no reference is committed yet -- the case is a first read of
-    # a genuinely new experiment, not a regression lock -- so _run() skips it
-    # ("no reference at ...") until data/test.bp1002.qdc.zone.2500 is
-    # frozen from a reviewed run. 155 km mesh, ~1.3x bp1002's cost.
+    # UNVERIFIED: data/test.bp1002.qdc.zone.2500/cycle0 (frozen 2026-12-03 from
+    # a 1-rank run) is a regression lock, not a validation. The compset runs
+    # 101 steps, not a full cycle; 155 km mesh.
     ("test.bp1002.qdc.zone.2500", "test.bp1002.qdc.zone.2500", {}, "cycle0", "full"),
     # BP5 dip90 with only the surface kinked 10 deg (user-designed control;
     # the result it locks: rupture crosses the bend freely under BP5

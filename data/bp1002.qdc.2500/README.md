@@ -249,3 +249,16 @@ also what reloads the system into strict alternation. The declining totals
 (15.08 → 12.05 → 12.56 → 7.34 m) and the eventual tip unclamping are
 properties of that coupled aseismic exchange, not of barrier-jumping
 ruptures.
+
+## Station-velocity regeneration, full-cycle reference (v1.24.18)
+
+The `srfst_strk*.txt` files of `cycle0/` were replaced under rule 8b (owner decision, option A, extended to the full-cycle references, board row conductor 51): the solver divided the nodal displacement change by the next step instead of the step taken (fixed 1.24.13, PR 277), so every free-node velocity column was wrong wherever the step changed. Measured on the regenerating run: time and displacement columns equal the previous file (max relative difference at most 3.6e-18), velocity equals the file's own d(displacement)/dt within 0.03 of the rounding allowance (the previous file: 950 to 1000). All other files are unchanged and were not replaced.
+
+- Source run: `e2e.bp1002.qdc.2500.cycle0/result/cycle0` of the release gate `runs/20261203_c51_gate_15b8999` (2 MPI ranks)
+- Version: `1.24.18` (`runInfo.json` in the source run)
+
+| file | previous md5 | md5 of source | md5 of copy |
+|---|---|---|---|
+| `srfst_strk000st005dp000.txt` | ffbcee1079aafe9256d8d6bcd14a87fb | 339e12cd1bf6c64ce22625e7d4afaceb | 339e12cd1bf6c64ce22625e7d4afaceb |
+| `srfst_strk000st005dp-010.txt` | f1ffe8ea25c9b738aeb10e92874b8d7e | dd2f1473a6da78cb0a84d27d3d9607fb | dd2f1473a6da78cb0a84d27d3d9607fb |
+| `srfst_strk-010st010dp000.txt` | 5c32cdd15cd960429e099bd7538a2f72 | 039538dd7dbaa8148caf2f7d7ad4c73d | 039538dd7dbaa8148caf2f7d7ad4c73d |

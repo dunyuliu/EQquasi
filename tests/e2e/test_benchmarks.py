@@ -386,18 +386,73 @@ def test_mat_het_constant_field_equals_uniform_material():
 def test_newton_iteration_cap_aborts_with_node_residual_and_step():
     """A Newton-Raphson solve that reaches its iteration cap (src/faulting.f90,
     ivmax) stops the run (v1.24.12, MPI_Abort code 509) and names the node, the
-    residual, the time step, the predictor/corrector pass and the fault index. Before, it printed a WARNING and carried on
-    with the unconverged slip rate (owner decision, board row 1, D4 (i)).
+    residual, the time step, the predictor/corrector pass and the fault index.
+    Before, it printed a WARNING and carried on with the unconverged slip rate
+    (owner decision, board row 1, D4 (i)).
+
+    Planted case: test.stepover.qdc.con.1000 with the rate-and-state parameter
+    a (on_fault_vars column 9) set to 0.0008 at the velocity-weakening nodes.
+    Below about 8.5e-4 the asinh prefactor overflows to Inf there, so the
+    residual is NaN at step 1 and the loop can never meet the 1e-10 exit test,
+    with or without the v1.24.16 safeguard. The cap abort is therefore
+    exercised through the NaN route; the finite-residual stall is covered by
+    test_newton_safeguard_converges_where_halving_failed. The run must exit
+    with status 253 (code 509 mod 256) and the message at step 1, pass 0,
+    fault index 1, node (-38500, -16000), residual NaN, and must not print the
+    old warning.
+    """
+    compset = "test.stepover.qdc.con.1000"
+    workdir = os.path.join(WORK_ROOT, "e2e.newton_cap")
+    e = C.env()
+    shutil.rmtree(workdir, ignore_errors=True)
+    subprocess.run([str(ROOT / "scripts" / "create.newcase"), workdir, compset],
+                   cwd=str(ROOT), env=e, check=True, capture_output=True)
+    with open(os.path.join(workdir, "user_defined_params.py"), "a") as f:
+        f.write("m = par.on_fault_vars[..., 9] < 0.01\n"
+                "par.on_fault_vars[..., 9][m] = 0.0008\n")
+    subprocess.run(["./case.setup"], cwd=workdir, env=e, check=True, capture_output=True)
+    r = subprocess.run(["bash", "run.sh"], cwd=workdir, env=e, capture_output=True,
+                       text=True, timeout=900)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, "a Newton solve at its iteration cap did not stop the run"
+    # MPI_Abort(509): the OS keeps 8 bits of an exit status, so run.sh
+    # (exit $status) and the launcher hand the harness 509 % 256 = 253.
+    assert r.returncode == 509 % 256, f"expected exit 253 (MPI_Abort 509 mod 256), got {r.returncode}"
+    assert "NEWTON-RAPHSON DID NOT CONVERGE" in out, out[-3000:]
+    assert "iteration cap reached, ivmax =" in out, "message lacks the cap"
+    assert re.search(r"time step index\s*=\s*1\b", out), "message lacks the time step"
+    assert re.search(r"itag\s*=\s*0\b", out), "message lacks the predictor pass 0"
+    assert re.search(r"fault index ift\s*=\s*1\b", out), "message lacks fault index 1"
+    assert re.search(r"node \(x,z\) location\s*=\s*-38500\.0*\s+-16000\.0*", out), "message lacks the node"
+    assert re.search(r"residual \(MPa\)\s*=\s*NaN\b", out), "residual is not the planted NaN"
+    assert "WARNING, Newton-Raphson reaches" not in out, "old warn-and-proceed text is back"
+
+
+@pytest.mark.e2e_fast
+def test_newton_safeguard_converges_where_halving_failed():
+    """v1.24.16 repaired the Newton safeguard in src/faulting.f90: after
+    ivmax/2 iterations a step that leaves the bracket (vtmp <= 0) is replaced
+    by the log-space Newton step, which decreases monotonically to the root.
+    The first ivmax/2 iterations keep the old halving bit for bit.
 
     Planted case: test.stepover.qdc.con.1000 with par.xi = 0.2 and
-    par.xi_gamma = pi/4, the 101-step stepover whose first step already drives
-    nodes to a slip rate of 1e-38 whose residual never meets the 1e-10 exit
-    test. The run must exit with status 253 (code 509 mod 256) and the new message at step 1 and must
-    not print the old warning.
+    par.xi_gamma = pi/4. On v1.24.15 it aborts at the Newton iteration cap
+    (exit 253, "NEWTON-RAPHSON DID NOT CONVERGE" printed at
+    src/faulting.f90:~327) at node (-13500, -11000), fault index 619. On
+    v1.24.16 that node's Newton solve converges.
+
+    The test passes iff the run does NOT abort at the Newton cap (exit is not
+    253 and the string "NEWTON-RAPHSON DID NOT CONVERGE" is absent from the
+    output) AND it ends with exit 0, or with exit 252 (508 mod 256) plus the
+    "EFFECTIVE NORMAL STRESS IS NO LONGER COMPRESSIVE" banner. Anything else
+    fails. On v1.24.16 this case later aborts at fault index 783, node
+    (-5500, -15000), with that 508 abort: a separate, physical abort of this
+    planted case, accepted here. Accepting it means the cap node converged; it
+    does not prove the run completes.
     """
     import math
     compset = "test.stepover.qdc.con.1000"
-    workdir = os.path.join(WORK_ROOT, "e2e.newton_cap")
+    workdir = os.path.join(WORK_ROOT, "e2e.newton_safeguard")
     e = C.env()
     shutil.rmtree(workdir, ignore_errors=True)
     subprocess.run([str(ROOT / "scripts" / "create.newcase"), workdir, compset],
@@ -408,17 +463,11 @@ def test_newton_iteration_cap_aborts_with_node_residual_and_step():
     r = subprocess.run(["bash", "run.sh"], cwd=workdir, env=e, capture_output=True,
                        text=True, timeout=900)
     out = r.stdout + r.stderr
-    assert r.returncode != 0, "a Newton solve at its iteration cap did not stop the run"
-    # MPI_Abort(509): the OS keeps 8 bits of an exit status, so run.sh
-    # (exit $status) and the launcher hand the harness 509 % 256 = 253.
-    assert r.returncode == 509 % 256, f"expected exit 253 (MPI_Abort 509 mod 256), got {r.returncode}"
-    assert "NEWTON-RAPHSON DID NOT CONVERGE" in out, out[-3000:]
-    assert re.search(r"time step index\s*=\s*1\b", out), "message lacks the time step"
-    assert re.search(r"itag\s*=\s*[01]\b", out), "message lacks the predictor/corrector pass"
-    assert re.search(r"fault index ift\s*=\s*\d+", out), "message lacks the fault index"
-    assert re.search(r"node \(x,z\) location\s*=\s*\S+\s+\S+", out), "message lacks the node"
-    assert re.search(r"residual \(MPa\)\s*=\s*\S+", out), "message lacks the residual"
-    assert "WARNING, Newton-Raphson reaches" not in out, "old warn-and-proceed text is back"
+    assert r.returncode != 509 % 256, f"Newton iteration cap abort (exit 253)\n{out[-3000:]}"
+    assert "NEWTON-RAPHSON DID NOT CONVERGE" not in out, out[-3000:]
+    if r.returncode != 0:
+        assert r.returncode == 508 % 256, f"run.sh exit {r.returncode}\n{out[-3000:]}"
+        assert "EFFECTIVE NORMAL STRESS IS NO LONGER COMPRESSIVE" in out, out[-3000:]
 
 
 @pytest.mark.e2e_fast

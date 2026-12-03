@@ -436,12 +436,19 @@ def test_newton_safeguard_converges_where_halving_failed():
     The first ivmax/2 iterations keep the old halving bit for bit.
 
     Planted case: test.stepover.qdc.con.1000 with par.xi = 0.2 and
-    par.xi_gamma = pi/4. v1.24.15 aborted it at step 1 (exit 253, "DID NOT
-    CONVERGE": halving alone never reached the exit test). The solve must now
-    converge at step 1 and past it. This case then stops at t = 2.6e7 s on the
-    separate "EFFECTIVE NORMAL STRESS IS NO LONGER COMPRESSIVE" abort (code
-    508, a physical failure with its own diagnostic), so the only accepted
-    non-zero exit is that one.
+    par.xi_gamma = pi/4. On v1.24.15 it aborts at the Newton iteration cap
+    (exit 253, "NEWTON-RAPHSON DID NOT CONVERGE" printed at
+    src/faulting.f90:~327) at node (-13500, -11000), fault index 619. On
+    v1.24.16 that node's Newton solve converges.
+
+    The test passes iff the run does NOT abort at the Newton cap (exit is not
+    253 and the string "NEWTON-RAPHSON DID NOT CONVERGE" is absent from the
+    output) AND it ends with exit 0, or with exit 252 (508 mod 256) plus the
+    "EFFECTIVE NORMAL STRESS IS NO LONGER COMPRESSIVE" banner. Anything else
+    fails. On v1.24.16 this case later aborts at fault index 783, node
+    (-5500, -15000), with that 508 abort: a separate, physical abort of this
+    planted case, accepted here. Accepting it means the cap node converged; it
+    does not prove the run completes.
     """
     import math
     compset = "test.stepover.qdc.con.1000"
@@ -456,6 +463,7 @@ def test_newton_safeguard_converges_where_halving_failed():
     r = subprocess.run(["bash", "run.sh"], cwd=workdir, env=e, capture_output=True,
                        text=True, timeout=900)
     out = r.stdout + r.stderr
+    assert r.returncode != 509 % 256, f"Newton iteration cap abort (exit 253)\n{out[-3000:]}"
     assert "NEWTON-RAPHSON DID NOT CONVERGE" not in out, out[-3000:]
     if r.returncode != 0:
         assert r.returncode == 508 % 256, f"run.sh exit {r.returncode}\n{out[-3000:]}"

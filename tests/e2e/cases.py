@@ -875,12 +875,19 @@ EVENT_THRESHOLD = 1e-3  # m/s
 #   worst per metric: onset 1.1e-16, end 9.7e-12, peak 2.5e-14, moment 5.3e-15,
 #   slip 2.2e-15. Every value is above its float64 resolution (ulp of the
 #   onset 0.573 s is 1.1e-16; of the end 770 s, 1.1e-13).
-# NOT measured: the committed golds themselves (bp5 full is dx=2000, bp7 full
-# is v1.7.0 solver 1 on 2 ranks) against a current-binary run. Only the bp7
-# onset is common to a c47 run and the gold, and it agrees exactly (0.0 s).
-# Multi-rank run-to-run noise grows with steps (docs/user/running-a-case.md:
-# ~1e-5 over 20000 steps), so a full-cycle multi-rank run may exceed this
-# class; the first full-tier run that does is the measurement to widen it from.
+# MEASURED 2026-12-03 on the committed golds themselves (conductor 51, board row 1;
+# the e2e outputs of two release-gate runs of 1.24.18, 2 MPI ranks, a865c26 and
+# 15b8999, each compared with the gold of its case; one event each):
+#   bp5 dx=2000 cycle0: end 1.0e-12 s, peak 1.1e-15, moment 1.0e-15, slip 1.3e-15
+#     (the two runs are bit-identical, md5 of global.dat equal)
+#   bp7 cycle0: end 1.8e-15 s, peak 6.3e-15, moment 7.5e-16, slip 6.6e-16
+#   bp1002 cycle0: end 8.9e-12 s, peak 2.8e-15, moment 3.6e-16, slip 0
+#   bp5 kink cycle0: all 0 (onset 0 s in every case)
+#   worst per metric: onset 0, end 8.9e-12, peak 6.3e-15, moment 1.0e-15, slip 1.3e-15.
+# The class above sits at least 18x over these (end 18x, peak 63x, moment 85x,
+# slip 27x; onset is exact), so it is unchanged. Not run: 1 rank (the e2e tier
+# runs the cases at their own rank counts); multi-rank noise at these step
+# counts is at the 1e-15 level, not the ~1e-5 of 20000-step runs.
 D6_TOLERANCES = {
     "onset_s": 1.8e-15,  # absolute, seconds
     "end_s": 1.6e-10,    # absolute, seconds

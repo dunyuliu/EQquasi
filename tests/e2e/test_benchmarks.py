@@ -165,6 +165,24 @@ def test_category_matches_reference(runs, case, category):
     assert not failed, f"\n{C.case_id(case)} / {category}\n{report}"
 
 
+@pytest.mark.parametrize("case", file_params(
+    C.holds_resolved_event,
+    [c for c in C.CASES if c[0] not in PENDING_REFERENCE]))
+def test_full_cycle_metrics_match_reference(runs, case):
+    """Event onset, end, peak, moment and coseismic slip against the reference,
+    at the measured class `cases.D6_TOLERANCES` (derivation in cases.py).
+
+    Selected by what the reference holds (a resolved event), so a skip here is
+    a defect; the comparison runs on the same marks as the file comparisons.
+    """
+    run_dir, ref_dir = _run(runs, case)
+    ref = C.full_cycle_metrics(ref_dir)
+    run = C.full_cycle_metrics(run_dir)
+    ok, msg = C.compare_full_cycle_metrics(ref, run)
+    print(f"\n{C.case_id(case)} / full-cycle metrics: {msg}")
+    assert ok, f"{C.case_id(case)} full-cycle metrics: {msg}"
+
+
 def _summary_has_checks(ref_dir):
     """Whether summary.json names a value test_summary_scalars_match reads."""
     s = C.load_summary(ref_dir)

@@ -855,7 +855,7 @@ def station_velocity_ratio(path, digits=7, floor=1e-3):
 
 # ---------------------------------------------------------------------------
 # Full-cycle physical metrics (board PATHWAY_FORWARD.md, D6, owner option A,
-# 2026-11-24). Definitions and tolerances are the board's; do not loosen.
+# 2026-11-24). Definitions are the board's; the tolerances are measured (below).
 #
 # Event: contiguous samples of global.dat column 2 (peak slip rate) at or above
 # EVENT_THRESHOLD. Onset and end: log-linear threshold crossing. Moment:
@@ -864,12 +864,29 @@ def station_velocity_ratio(path, digits=7, floor=1e-3):
 # A window touching the first or last sample is truncated: its onset or end is
 # NaN and is never compared (D6 windows).
 EVENT_THRESHOLD = 1e-3  # m/s
-D6_TOLERANCES = {   # bp5 / bp7, solver 4 against solver 3 (round-off class)
-    "onset_s": 4e-15,   # absolute, seconds
-    "end_s": 1e-10,     # absolute, seconds
-    "peak": 6e-14,      # relative
-    "moment": 2e-14,    # relative
-    "slip": 2e-14,      # relative
+# Tolerance class MEASURED 2026-12-02 (owner decision, PATHWAY_FORWARD.md row 1):
+# bound = 16 x the worst spread of these metrics over the 35 realisations in
+# runs/20261125_c47_det (each against one reference realisation of its family;
+# solvers 1/3/4, 1/2/4 ranks, a/b repeats, -mat_mumps_icntl_28 on and off):
+#   bp7 coarse, 400 steps (15 runs, event window truncated at the end):
+#     onset 1.1e-16 s abs, peak 2.5e-14, moment 5.3e-15, slip 2.2e-15 (rel)
+#   bp5 coarse dx=4000, 3000 steps (20 runs, onset truncated):
+#     end 9.7e-12 s abs, peak 1.2e-15, moment 7.1e-16, slip 7.6e-16 (rel)
+#   worst per metric: onset 1.1e-16, end 9.7e-12, peak 2.5e-14, moment 5.3e-15,
+#   slip 2.2e-15. Every value is above its float64 resolution (ulp of the
+#   onset 0.573 s is 1.1e-16; of the end 770 s, 1.1e-13).
+# NOT measured: the committed golds themselves (bp5 full is dx=2000, bp7 full
+# is v1.7.0 solver 1 on 2 ranks) against a current-binary run. Only the bp7
+# onset is common to a c47 run and the gold, and it agrees exactly (0.0 s).
+# Multi-rank run-to-run noise grows with steps (docs/user/running-a-case.md:
+# ~1e-5 over 20000 steps), so a full-cycle multi-rank run may exceed this
+# class; the first full-tier run that does is the measurement to widen it from.
+D6_TOLERANCES = {
+    "onset_s": 1.8e-15,  # absolute, seconds
+    "end_s": 1.6e-10,    # absolute, seconds
+    "peak": 4.0e-13,     # relative
+    "moment": 8.5e-14,   # relative
+    "slip": 3.5e-14,     # relative
 }
 
 
@@ -987,3 +1004,14 @@ def compare_full_cycle_metrics(ref, run, tol=D6_TOLERANCES):
     if bad:
         return False, "; ".join(bad)
     return True, f"{len(ref)} event(s) within D6 tolerances"
+
+
+def holds_resolved_event(ref_dir):
+    """True when a reference directory has a global.dat, fltst_*.txt stations and
+    an event whose onset or end is resolved (a window truncated at both ends has
+    nothing the onset/end metrics can say)."""
+    g = os.path.join(ref_dir, "global.dat")
+    if not os.path.isfile(g) or not glob.glob(os.path.join(ref_dir, "fltst_*.txt")):
+        return False
+    return any(not (math.isnan(e["onset"]) and math.isnan(e["end"]))
+               for e in find_events(load_columns(g)))

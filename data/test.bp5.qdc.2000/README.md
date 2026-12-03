@@ -88,3 +88,22 @@ The `srfst_strk*.txt` files of `cycle0-step101-fast/` were replaced under rule 8
 | `srfst_strk000st048dp000.txt` | f52232897bd63605946332c862ab4254 | 94ea1f52096a27a60a81e57e769d4bbb | 94ea1f52096a27a60a81e57e769d4bbb |
 | `srfst_strk-016st008dp000.txt` | 04cd8394baad94cd6c2a6df4a35cbde1 | 22bd8764e8979ad7b474e14588435d90 | 22bd8764e8979ad7b474e14588435d90 |
 | `srfst_strk016st008dp000.txt` | 5dd33e08acb7aba6adce384841f32e01 | 3a753d189b8b42b9307dfc491410a496 | 3a753d189b8b42b9307dfc491410a496 |
+
+## Station-velocity regeneration, full-cycle reference (v1.24.18)
+
+The `srfst_strk*.txt` files of `cycle0/` were replaced under rule 8b (owner decision, option A, extended to the full-cycle references, board row conductor 51): the solver divided the nodal displacement change by the next step instead of the step taken (fixed 1.24.13, PR 277), so every free-node velocity column was wrong wherever the step changed. Measured on the regenerating run: time and displacement columns equal the previous file (max relative difference at most 3.6e-18), velocity equals the file's own d(displacement)/dt within 0.03 of the rounding allowance (the previous file: 950 to 1000). All other files are unchanged and were not replaced.
+
+- Source run: `e2e.test.bp5.qdc.2000.cycle0/result/cycle0` of the release gate `runs/20261203_c51_gate_15b8999` (2 MPI ranks)
+- Version: `1.24.18` (`runInfo.json` in the source run)
+
+| file | previous md5 | md5 of source | md5 of copy |
+|---|---|---|---|
+| `srfst_strk000st008dp000.txt` | ccbad8747d505bab103fc3915e1f876d | 21deb6cf9264055476b03aa2460cafc7 | 21deb6cf9264055476b03aa2460cafc7 |
+| `srfst_strk000st008dp-010.txt` | d9c41b72e8c306108c440a66a8467b4c | e43b11812f3df70cb65d8ecaea300ee4 | e43b11812f3df70cb65d8ecaea300ee4 |
+| `srfst_strk000st016dp000.txt` | 32caabcf38819ca8e1c50f2e4a57655e | c0d89a2647740e1ad5691b753efe5978 | c0d89a2647740e1ad5691b753efe5978 |
+| `srfst_strk000st016dp-010.txt` | cc50ded3d270f159aab06e299ff71c2c | a4a1795d8e60e8414ff7387324fbebaf | a4a1795d8e60e8414ff7387324fbebaf |
+| `srfst_strk000st032dp000.txt` | 918902561f536ae0c1f512ed1a0a9e3d | 11537db8c0edd9e3567d5f0f9747e007 | 11537db8c0edd9e3567d5f0f9747e007 |
+| `srfst_strk000st032dp-010.txt` | 6fab05edc0b84818e8e1f2fc73089601 | f5cfeeb5d4bdedca42196f9df55467ab | f5cfeeb5d4bdedca42196f9df55467ab |
+| `srfst_strk000st048dp000.txt` | dc8602561425c363d730cf8cd5fe8972 | d843f833fddf0b17ab63a6851e189dd6 | d843f833fddf0b17ab63a6851e189dd6 |
+| `srfst_strk-016st008dp000.txt` | 987725ba55f59f5b293069911a6b662e | 7070581cbbd9260d083b0fe12db8118c | 7070581cbbd9260d083b0fe12db8118c |
+| `srfst_strk016st008dp000.txt` | a528664cd5ff0972279f7a2cf9c102f8 | 61761d3bf0a94163bad41179b931b2d1 | 61761d3bf0a94163bad41179b931b2d1 |

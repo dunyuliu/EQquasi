@@ -33,6 +33,9 @@ REFERENCES = (   # (path, step must vary)
     ("data/test.bp5.qdc.2000/cycle0-step101-fast", True),
     ("data/test.bp5.qdc.dip90.2000/cycle0", True),
     ("data/test.bp7.qdc.a.10/cycle0-step101-fast", False),
+    ("data/test.bp5.qdc.2000/cycle0", True),
+    ("data/test.bp7.qdc.a.10/cycle0", True),
+    ("data/bp1002.qdc.2500/cycle0", True),
 )
 
 

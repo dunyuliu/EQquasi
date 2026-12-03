@@ -15,7 +15,7 @@ not a verified benchmark: the numbers are checked against nothing external.
 
 ## Station-velocity regeneration (v1.24.18)
 
-The `srfst_strk*.txt` files of `cycle0/` were replaced under rule 8b (owner decision, option A, board row conductor 50): the solver divided the nodal displacement change by the next step instead of the step taken (fixed 1.24.13, PR 277), so every free-node velocity column was wrong whenever the step varied. Displacement columns and all other files are unchanged and were not replaced.
+The `srfst_strk*.txt` files of `cycle0/` were replaced under rule 8b (owner decision, option A, board row conductor 50): the solver divided the nodal displacement change by the next step instead of the step taken (fixed 1.24.18, PR 277), so every free-node velocity column was wrong whenever the step varied. Displacement columns and all other files are unchanged and were not replaced.
 
 - Source run: `scratch/e2e.test.bp5.qdc.dip90.2000.cycle0/result/cycle0` (e2e run of case `test.bp5.qdc.dip90.2000`, reference `cycle0`, 2 MPI ranks, fixed binary)
 - Version: `1.24.18` (`scratch/e2e.test.bp5.qdc.dip90.2000.cycle0/result/cycle0/runInfo.json`)

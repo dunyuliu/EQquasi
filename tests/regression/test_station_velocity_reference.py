@@ -9,9 +9,12 @@ have caught it. This test needs no binary: it reads each reference's own
 displacement and velocity columns and applies the same rounding-aware
 comparison the e2e test uses (tests/e2e/cases.py station_velocity_ratio).
 
-Each reference must have a varying step, otherwise the old and the new
-divisor give the same file and the test could not tell them apart. The bp7
-reference is the forced-step case: its step grows within the 101 steps.
+The step is measured including the first one (t0, the first row's time):
+bp5 and dip90 take 0.065 then 0.0333, a ratio of 1.95, which is what told
+the old and the new divisor apart. The bp7 reference takes a constant step
+(ratio 1.0) so it is checked for self-consistency only; the variable-step
+case for bp7 is the binary-run test tests/e2e/test_benchmarks.py
+test_station_velocity_uses_the_step_taken.
 """
 
 import glob
@@ -26,26 +29,27 @@ from conftest import ROOT
 sys.path.insert(0, os.path.join(str(ROOT), "tests", "e2e"))
 import cases as C  # noqa: E402
 
-REFERENCES = (
-    "data/test.bp5.qdc.2000/cycle0-step101-fast",
-    "data/test.bp5.qdc.dip90.2000/cycle0",
-    "data/test.bp7.qdc.a.10/cycle0-step101-fast",
+REFERENCES = (   # (path, step must vary)
+    ("data/test.bp5.qdc.2000/cycle0-step101-fast", True),
+    ("data/test.bp5.qdc.dip90.2000/cycle0", True),
+    ("data/test.bp7.qdc.a.10/cycle0-step101-fast", False),
 )
 
 
-@pytest.mark.parametrize("ref", REFERENCES)
-def test_reference_station_velocity_is_displacement_change_over_the_step_taken(ref):
+@pytest.mark.parametrize("ref,must_vary", REFERENCES)
+def test_reference_station_velocity_is_displacement_change_over_the_step_taken(ref, must_vary):
     files = sorted(glob.glob(os.path.join(str(ROOT), ref, "srfst_strk*.txt")))
     assert files, f"{ref} holds no srfst_strk files"
     n_tight = 0
     varied = False
     for f in files:
-        t = np.loadtxt(f)[:, 0]
-        varied = varied or np.diff(t).max() > 1.5 * np.diff(t).min()
+        step = np.diff(np.concatenate([[0.0], np.loadtxt(f)[:, 0]]))
+        varied = varied or step.max() > 1.5 * step.min()
         worst, worst_norm, tight = C.station_velocity_ratio(f)
         assert worst_norm <= 1.0, (
             f"{f}: velocity disagrees with d(disp)/dt by {worst:.3e} "
             f"({worst_norm:.2f}x the rounding allowance)")
         n_tight += tight
-    assert varied, f"{ref}: the step never varied, so the divisor is untested"
+    if must_vary:
+        assert varied, f"{ref}: the step never varied, so the divisor is untested"
     assert n_tight > 0, f"{ref}: no entry is tight enough to tell the divisors apart"

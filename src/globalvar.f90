@@ -7,11 +7,16 @@ MODULE globalvar
     ! benchmark output header and into runInfo.json, so it is the provenance
     ! for any published comparison -- it must match a tag that exists.
     ! bp8 is unreleased: the -dev suffix says so truthfully in submission files.
-    character (len = *), parameter :: EQQUASI_VERSION = '1.24.18'
+    character (len = *), parameter :: EQQUASI_VERSION = '1.25.0'
 
     ! Steps accumulated in cons since it was last zeroed (ddS2tApply far-field
     ! proportionality tolerance scales with it: round-off grows like n*eps).
     integer (kind = 8) :: s2t_far_nacc = 0
+    integer (kind=4) :: ckp_inhash(2) = 0 ! hash of the on-fault input as loaded (set by ckp_hash_inputs), stored in and compared against the checkpoint (issue 272).
+    integer (kind=4) :: checkpoint_every = 0 ! par.checkpoint_every: steps between mid-cycle checkpoints, 0 = off (issue 272).
+    integer (kind=4) :: itStart = 1 ! first step of the time loop (resume: checkpoint step + 1).
+    logical :: ckpExists = .false.
+    integer (kind=4) :: ckpFlag = 0
 
     ! Where the solver reads inputs from and writes outputs to, relative to
     ! its working directory. A case laid out by create.newcase runs the solver

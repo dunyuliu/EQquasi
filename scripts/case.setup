@@ -93,6 +93,17 @@ def create_model_input_file():
         if not (math.isfinite(float(par.xi_gamma)) and float(par.xi_gamma) >= 0.0):
             raise SystemExit(f"case.setup: par.xi_gamma must be finite and >= 0 (0 = off), got {par.xi_gamma!r}")
         f.write("xi_gamma  " + str(par.xi_gamma) + "\n")
+        # Mid-cycle checkpoint interval (1.25, issue 272). Keyword line after
+        # xi_gamma; written only when > 0 so an existing case's model.txt is
+        # byte-identical. Solvers 1 and 2 only: 3 and 4 are refused, no fallback.
+        ckpe = getattr(par, "checkpoint_every", 0)
+        if isinstance(ckpe, bool) or not isinstance(ckpe, int) or ckpe < 0:
+            raise SystemExit(f"case.setup: par.checkpoint_every must be an integer >= 0 (0 = off), got {ckpe!r}")
+        if ckpe > 0 and par.solver >= 3:
+            raise SystemExit("case.setup: par.checkpoint_every > 0 is implemented for par.solver 1 and 2 only (issue #272); "
+                             f"par.solver = {par.solver}")
+        if ckpe > 0:
+            f.write("checkpoint_every  " + str(ckpe) + "\n")
         # Optional per-fault geometry, one line per fault: xlo xhi ycoor zlo zhi (m).
         # read_input.f90 reads this block with iostat, so omitting it (the
         # attribute defaults to None) keeps every existing compset's
@@ -296,9 +307,19 @@ def create_run_sh():
         w("MPIRUN=${MPIRUN:-" + mpirun + "}")
         w('MPIRUN_ARGS=${MPIRUN_ARGS-"' + mpirun_args + '"}')
         w("mkdir -p result log")
-        w("for i in $(seq " + str(par.istart) + " " + str(par.iend) + ");")
+        # Mid-cycle checkpoint (par.checkpoint_every, issue 272): a scratch/
+        # that holds checkpoint.r.nc and currentcycle.txt is a cycle to resume,
+        # not to wipe. The solver reads the checkpoint itself.
+        w("first=" + str(par.istart))
+        w("resume=")
+        w("if [ -f scratch/checkpoint.r.nc ] && [ -f scratch/currentcycle.txt ]; then")
+        w("  first=$(cat scratch/currentcycle.txt); resume=1")
+        w('  echo "run.sh: resuming cycle $first from scratch/checkpoint.r.nc"')
+        w("fi")
+        w("for i in $(seq $first " + str(par.iend) + ");")
         w("do")
-        w("  rm -rf scratch && mkdir scratch")
+        w('  if [ -n "$resume" ]; then resume=')
+        w("  else rm -rf scratch && mkdir scratch; fi")
         # No copying. The solver reads input/ and writes scratch/ directly --
         # one copy of every input, whatever its size, and nothing of the
         # layout duplicated per cycle. It runs at the case root, and stops
@@ -340,6 +361,7 @@ def create_run_sh():
         w('    tail -n 20 "log/cycle$((i-1)).log" >&2')
         w("    exit $status")
         w("  fi")
+        w("  rm -f scratch/checkpoint.r.nc scratch/checkpoint.r.nc.tmp")
         w('  mkdir -p "result/cycle$((i-1))"')
         w('  mv scratch/* "result/cycle$((i-1))/"')
         w("  rm -rf scratch")

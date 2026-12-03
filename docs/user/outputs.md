@@ -121,6 +121,28 @@ cycle 2 and later start from the exact end state of the previous cycle. Under
 the first can differ from an older run at the level of that rounding; cycle 1 is
 unaffected. A 4-byte restart file written by an older version is still read.
 
+## Mid-cycle checkpoint: `scratch/checkpoint.r.nc`
+
+Written only when `par.checkpoint_every` (see `parameters.md`) is greater than
+0: every N time steps the solver writes the whole time-loop state to
+`scratch/checkpoint.r.nc.tmp` and renames it to `checkpoint.r.nc`, so a killed
+run never leaves a half-written checkpoint. It is removed when the cycle
+completes and is not part of `result/cycleN/`.
+
+To resume a killed run, run `bash run.sh` again: a `scratch/` that holds
+`checkpoint.r.nc` and `currentcycle.txt` is resumed, not wiped, and the run
+continues after the step recorded in the checkpoint. Solvers 1 and 2 only
+(`par.solver` 3 and 4 refuse a nonzero value). On one MPI rank the resumed run
+is bit-identical to an uninterrupted one; for solver 2 that holds only with
+`KSPPREONLY` + `PCCHOLESKY`. A checkpoint that does not match the run (cycle,
+version, mesh, parameters) stops the solver with code 15; a checkpoint left
+over while `par.checkpoint_every` is 0 also stops it.
+
+Each write costs about the size of the state, so choose N of at least 1000
+steps. Snapshots (`fault.NNNNN.nc`, `disp.NNNNN.nc`) written after the
+checkpoint step by the killed run remain in `scratch/` and are packaged into `result/cycleN/` with the
+rest; a higher-numbered snapshot the resumed run does not rewrite is stale.
+
 ## Mesh: `eqquasi.mesh.coor.nc`, `eqquasi.mesh.ien.nc`, `eqquasi.mesh.nsmp.nc`
 
 Node coordinates, element connectivity, and the fault's paired-node list,

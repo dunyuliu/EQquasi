@@ -1780,6 +1780,35 @@ def test_checkpoint_resume_is_bit_identical(ckp_reference, style):
 
 
 @pytest.mark.e2e_fast
+def test_checkpoint_resume_from_nonzero_slip_is_bit_identical(ckp_reference):
+    """Resume from a checkpoint taken after the fault has slipped (step 90 of
+    101), so the restored fltslp, state and stress are non-trivial, and
+    reproduce the uninterrupted run's result/cycle0 exactly (#272). The test
+    first asserts the checkpoint's slip is non-zero, so it cannot pass on a
+    zero-slip resume point."""
+    import netCDF4
+    import numpy as np
+    workdir = _ckp_new("resumeC", 90, 30)
+    rc, out = _ckp_phase1(workdir)
+    assert rc == 0, f"phase 1 exit {rc}\n{out[-3000:]}"
+    it = _ckp_it(workdir)
+    assert it == 90, f"checkpoint step {it}, expected 90"
+    with netCDF4.Dataset(os.path.join(workdir, "scratch", "checkpoint.r.nc")) as d:
+        d.set_auto_mask(False)
+        slip = np.asarray(d.variables["fltslp"][...], dtype=float)
+    assert slip.size > 0 and np.isfinite(slip).all() and np.abs(slip).max() > 0.0, \
+        f"checkpoint at step {it} has zero slip (max |fltslp| = {np.abs(slip).max() if slip.size else 'empty'}); not a non-zero-slip resume point"
+    with open(os.path.join(workdir, "user_defined_params.py"), "a") as f:
+        f.write(f"par.nstep = {CKP_NSTEP}\n")
+    rc, out = _ckp_setup(workdir, "--force")
+    assert rc == 0, f"case.setup --force exit {rc}\n{out[-3000:]}"
+    rc, out = _ckp_run(["bash", "run.sh"], workdir, 900)
+    assert rc == 0, f"resumed run.sh exit {rc}\n{out[-3000:]}"
+    assert "resuming cycle" in out, f"run.sh did not resume:\n{out[:1500]}"
+    _ckp_compare(ckp_reference, workdir, it)
+
+
+@pytest.mark.e2e_fast
 @pytest.mark.parametrize("solver", [3, 4])
 def test_checkpoint_every_refused_for_solvers_3_and_4(solver):
     workdir = _ckp_create(f"refuse{solver}", f"par.nstep = 5\npar.solver = {solver}\npar.checkpoint_every = 5\n")

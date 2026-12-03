@@ -99,3 +99,18 @@ tier on 2026-08-14, at the v1.13.0 workflow-revamp commit set.
 The version gap is not staleness. These numbers are what current code
 produces, checked every full-tier run; what was missing was any record of
 which version produced them, so a future divergence could not be dated.
+
+## Station-velocity regeneration (v1.24.18)
+
+The `srfst_strk*.txt` files of `cycle0-step101-fast/` were replaced under rule 8b (owner decision, option A, board row conductor 50): the solver divided the nodal displacement change by the next step instead of the step taken (fixed 1.24.13, PR 277), so every free-node velocity column was wrong whenever the step varied. Displacement columns and all other files are unchanged and were not replaced.
+
+- Source run: `scratch/e2e.test.bp7.qdc.a.10.cycle0-step101-fast/result/cycle0` (e2e run of case `test.bp7.qdc.a.10`, reference `cycle0-step101-fast`, 2 MPI ranks, fixed binary)
+- Version: `1.24.18` (`scratch/e2e.test.bp7.qdc.a.10.cycle0-step101-fast/result/cycle0/runInfo.json`)
+
+| file | previous md5 | md5 of source | md5 of copy |
+|---|---|---|---|
+| `srfst_strk000st200dp000.txt` | 0e19cfd2e501019a1d81a2f7d81ef111 | e74dba6ed79bdacbbc9a1d696956dd59 | e74dba6ed79bdacbbc9a1d696956dd59 |
+| `srfst_strk000st400dp000.txt` | 93dafbaef886f8afc4907c328604fdea | d466b8389e5409bd75cf743bfdddd0a2 | d466b8389e5409bd75cf743bfdddd0a2 |
+| `srfst_strk000st400dp300.txt` | 8d4b85c423ea4093392649cf554e6084 | bcc865b2c9cafbf0018e270021142d20 | bcc865b2c9cafbf0018e270021142d20 |
+| `srfst_strk-300st400dp000.txt` | ed5974c9e588450ace9bb9826b1dcbe6 | 89865b76b63336b876a4478aec5307c5 | 89865b76b63336b876a4478aec5307c5 |
+| `srfst_strk300st400dp000.txt` | ca4759c40ef644c9e02df581f02be53a | 4d30a1dce7fc776d09f2d1311b7b26d0 | 4d30a1dce7fc776d09f2d1311b7b26d0 |

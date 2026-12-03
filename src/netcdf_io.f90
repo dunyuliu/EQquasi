@@ -30,16 +30,27 @@ module ckp_mod
     end interface ckp_var
 contains
 
+! Every checkpoint error path ends here, after its message: the whole job is
+! aborted with code 15. A rank-0-only stop would leave the other ranks blocked
+! in the next collective.
+subroutine ckp_die()
+    include 'mpif.h'
+    integer :: ierr
+    flush(6)
+    call MPI_ABORT(MPI_COMM_WORLD, 15, ierr)
+    stop 15
+end subroutine ckp_die
+
 ! Local to the checkpoint helpers: check() ends with a plain stop (exit 0),
-! a checkpoint netCDF error must exit non-zero (stop 15). check() itself is
-! unchanged for its other callers.
+! a checkpoint netCDF error must abort the job non-zero (ckp_die). check()
+! itself is unchanged for its other callers.
 subroutine ckp_chk(status)
     integer, intent(in) :: status
     if (status /= nf90_noerr) then
         write(*,*) 'checkpoint: netCDF error: ', trim(nf90_strerror(status))
         write(*,*) 'while handling: ', trim(lastNcPath)
         flush(6)
-        stop 15
+        call ckp_die()
     endif
 end subroutine ckp_chk
 
@@ -64,7 +75,7 @@ subroutine ckp_core(ncid, mode, nm, shp, vid)
                 call ckp_chk(nf90_inquire_dimension(ncid, dids(k), len=ln))
                 if (ln /= shp(k)) then
                     write(*,*) 'checkpoint: ', nm, ' dim ', k, ' is ', ln, ' in the file, ', shp(k), ' in this run'
-                    stop 15
+                    call ckp_die()
                 endif
             enddo
         endif
@@ -113,7 +124,7 @@ subroutine ckp_ai(ncid, mode, nm, v)
         call ckp_chk(nf90_get_att(ncid, NF90_GLOBAL, nm, f))
         if (any(f /= v)) then
             write(*,*) 'checkpoint mismatch in ', nm, ': file has ', f, ', this run has ', v
-            stop 15
+            call ckp_die()
         endif
     endif
 end subroutine ckp_ai
@@ -128,10 +139,96 @@ subroutine ckp_ad(ncid, mode, nm, v)
         call ckp_chk(nf90_get_att(ncid, NF90_GLOBAL, nm, f))
         if (f(1) /= v) then
             write(*,*) 'checkpoint mismatch in ', nm, ': file has ', f(1), ', this run has ', v
-            stop 15
+            call ckp_die()
         endif
     endif
 end subroutine ckp_ad
+
+! Vector of doubles, compared whole; the message names the field and the
+! first differing entry.
+subroutine ckp_adv(ncid, mode, nm, v)
+    integer, intent(in) :: ncid, mode
+    real(kind=8), intent(in) :: v(:)
+    character(len=*), intent(in) :: nm
+    real(kind=8) :: f(size(v))
+    integer :: k
+    if (mode == 1) call ckp_chk(nf90_put_att(ncid, NF90_GLOBAL, nm, v))
+    if (mode == 3) then
+        call ckp_chk(nf90_get_att(ncid, NF90_GLOBAL, nm, f))
+        do k = 1, size(v)
+            if (f(k) /= v(k)) then
+                write(*,*) 'checkpoint mismatch in ', nm, ' entry ', k, ': file has ', f(k), ', this run has ', v(k)
+                call ckp_die()
+            endif
+        enddo
+    endif
+end subroutine ckp_adv
+
+! The constants of the run (model.txt, fric.txt, mat_het.txt) as read into
+! memory: stored in the checkpoint and compared on resume, so a checkpoint
+! written under other friction or material constants is refused. Only the
+! fric_* entries the friction law reads are walked (the rest are never set).
+subroutine ckp_consts(ncid, mode)
+    integer, intent(in) :: ncid, mode
+    call ckp_ai(ncid, mode, 'eqquasi_mode', (/ eqquasi_mode /))
+    call ckp_ai(ncid, mode, 'friclaw', (/ friclaw /))
+    call ckp_ai(ncid, mode, 'C_elastic', (/ C_elastic /))
+    call ckp_ai(ncid, mode, 'rough_fault', (/ rough_fault /))
+    call ckp_ai(ncid, mode, 'C_normal_stress_caps', (/ C_normal_stress_caps /))
+    call ckp_ai(ncid, mode, 'mat_het', (/ mat_het /))
+    call ckp_ai(ncid, mode, 'fluid_src', (/ fluid_src /))
+    call ckp_adv(ncid, mode, 'mat0', mat0(1,1:3))
+    call ckp_ad(ncid, mode, 'dx', dx)
+    call ckp_ad(ncid, mode, 'rat', rat)
+    call ckp_ad(ncid, mode, 'ratxz', ratxz)
+    call ckp_ad(ncid, mode, 'minDc', minDc)
+    call ckp_ad(ncid, mode, 'load_slip_rate', load_slip_rate)
+    call ckp_ad(ncid, mode, 'init_norm', init_norm)
+    call ckp_ad(ncid, mode, 'min_norm', min_norm)
+    call ckp_ad(ncid, mode, 'max_norm', max_norm)
+    call ckp_ad(ncid, mode, 'fric_pc_L', fric_pc_L)
+    call ckp_adv(ncid, mode, 'fltxyz', reshape(fltxyz, (/ size(fltxyz) /)))
+    if (mat_het == 1) then
+        call ckp_ad(ncid, mode, 'mat_het_amp', mat_het_amp)
+        call ckp_ad(ncid, mode, 'mat_het_lx', mat_het_lx)
+        call ckp_ad(ncid, mode, 'mat_het_lz', mat_het_lz)
+        call ckp_ad(ncid, mode, 'mat_het_z0', mat_het_z0)
+        call ckp_adv(ncid, mode, 'mat_het_box', mat_het_box)
+    endif
+    if (friclaw == 1) then
+        call ckp_ad(ncid, mode, 'fric_sw_fs', fric_sw_fs)
+        call ckp_ad(ncid, mode, 'fric_sw_fd', fric_sw_fd)
+        call ckp_ad(ncid, mode, 'fric_sw_D0', fric_sw_D0)
+    endif
+    if (friclaw >= 3) then
+        call ckp_ad(ncid, mode, 'fric_rsf_a', fric_rsf_a)
+        call ckp_ad(ncid, mode, 'fric_rsf_deltaa0', fric_rsf_deltaa0)
+        call ckp_ad(ncid, mode, 'fric_rsf_b', fric_rsf_b)
+        call ckp_ad(ncid, mode, 'fric_rsf_Dc', fric_rsf_Dc)
+        call ckp_ad(ncid, mode, 'fric_rsf_r0', fric_rsf_r0)
+        call ckp_ad(ncid, mode, 'fric_rsf_v0', fric_rsf_v0)
+        call ckp_ad(ncid, mode, 'fric_rsf_vinix', fric_rsf_vinix)
+        call ckp_ad(ncid, mode, 'fric_rsf_viniz', fric_rsf_viniz)
+    endif
+    if (friclaw >= 4) then
+        call ckp_ad(ncid, mode, 'fric_rsf_fw', fric_rsf_fw)
+        call ckp_ad(ncid, mode, 'fric_rsf_vw', fric_rsf_vw)
+        call ckp_ad(ncid, mode, 'fric_rsf_deltavw0', fric_rsf_deltavw0)
+    endif
+    if (friclaw >= 5) then
+        call ckp_ad(ncid, mode, 'fric_tp_a_th', fric_tp_a_th)
+        call ckp_ad(ncid, mode, 'fric_tp_rouc', fric_tp_rouc)
+        call ckp_ad(ncid, mode, 'fric_tp_lambda', fric_tp_lambda)
+        call ckp_ad(ncid, mode, 'fric_tp_h', fric_tp_h)
+        call ckp_ad(ncid, mode, 'fric_tp_a_hy', fric_tp_a_hy)
+        call ckp_ad(ncid, mode, 'fric_tp_deltaa_hy0', fric_tp_deltaa_hy0)
+        call ckp_ad(ncid, mode, 'fric_ww', fric_ww)
+        call ckp_ad(ncid, mode, 'fric_w', fric_w)
+        call ckp_ad(ncid, mode, 'fric_ini_sliprate', fric_ini_sliprate)
+        call ckp_ad(ncid, mode, 'fric_tp_Tini', fric_tp_Tini)
+        call ckp_ad(ncid, mode, 'fric_tp_pini', fric_tp_pini)
+    endif
+end subroutine ckp_consts
 
 subroutine ckp_walk(ncid, mode, nrec, nprof, sc, ii)
     integer, intent(in) :: ncid, mode, nrec, nprof
@@ -161,6 +258,8 @@ subroutine ckp_walk(ncid, mode, nrec, nprof, sc, ii)
     call ckp_ad(ncid, mode, 'far_load_rate', far_load_rate)
     call ckp_ad(ncid, mode, 'far_norm_load_vel', far_norm_load_vel)
     call ckp_ad(ncid, mode, 'xi_gamma', xi_gamma)
+    call ckp_consts(ncid, mode)
+    call ckp_ai(ncid, mode, 'onfault_input_hash', ckp_inhash)
     if (mode == 1) then
         call ckp_chk(nf90_put_att(ncid, NF90_GLOBAL, 'par_nstep', (/ nstep /)))
         call ckp_chk(nf90_def_dim(ncid, 'nscalars', size(sc), did))
@@ -221,7 +320,7 @@ subroutine ckp_version(ncid)
     call ckp_chk(nf90_get_att(ncid, NF90_GLOBAL, 'eqquasi_version', v))
     if (trim(v) /= EQQUASI_VERSION) then
         write(*,*) 'checkpoint mismatch in eqquasi_version: file has ', trim(v), ', this run has ', EQQUASI_VERSION
-        stop 15
+        call ckp_die()
     endif
 end subroutine ckp_version
 
@@ -244,7 +343,7 @@ subroutine ckp_truncate(fn, nbytes)
     call ckp_fsize(fn, have)
     if (have < nbytes) then
         write(*,*) 'checkpoint: ', fn, ' has ', have, ' bytes, the checkpoint recorded ', nbytes
-        stop 15
+        call ckp_die()
     endif
     if (have == nbytes) return
     allocate(character(len=1048576) :: buf)
@@ -262,11 +361,40 @@ subroutine ckp_truncate(fn, nbytes)
     call rename(fn//'.tmp', fn, st)
     if (st /= 0) then
         write(*,*) 'checkpoint: could not truncate ', fn
-        stop 15
+        call ckp_die()
     endif
 end subroutine ckp_truncate
 
 end module ckp_mod
+
+! Hash of the on-fault input (a, b, Dc, v0, r0, initial slip rate, shear and
+! normal stress, state) as it sits in fric right after the load, one pass over
+! the arrays already in memory; the input files are not read again. Two
+! polynomial hashes mod different primes over the 32-bit halves of every
+! double, in int64 so nothing overflows.
+subroutine ckp_hash_inputs
+    use globalvar
+    implicit none
+    integer :: ift, n, s, slots(10)
+    integer(kind=8) :: h1, h2, bits, lo, hi
+    slots = (/ FR_RSF_A, FR_RSF_B, FR_RSF_DC, FR_RSF_V0, FR_RSF_F0, FR_VINIT, FR_TSTK0, FR_TNRM0, &
+               FR_STATE, FR_STATE_INIT /)
+    h1 = 17_8; h2 = 31_8
+    do ift = 1, ntotft
+        do n = 1, nftnd(ift)
+            do s = 1, size(slots)
+                bits = transfer(fric(slots(s), n, ift), 0_8)
+                lo = iand(bits, 4294967295_8)
+                hi = iand(ishft(bits, -32), 4294967295_8)
+                h1 = mod(h1*1000003_8 + lo, 2147483629_8)
+                h1 = mod(h1*1000003_8 + hi, 2147483629_8)
+                h2 = mod(h2*999983_8 + hi, 2147483587_8)
+                h2 = mod(h2*999983_8 + lo, 2147483587_8)
+            enddo
+        enddo
+    enddo
+    ckp_inhash = (/ int(h1), int(h2) /)
+end subroutine ckp_hash_inputs
 
 subroutine netcdf_write_checkpoint(itDone)
     use ckp_mod
@@ -299,7 +427,7 @@ subroutine netcdf_write_checkpoint(itDone)
     call rename(trim(tmp), trim(fin), st)
     if (st /= 0) then
         write(*,*) 'checkpoint: rename of ', trim(tmp), ' failed'
-        stop 15
+        call ckp_die()
     endif
 end subroutine netcdf_write_checkpoint
 
@@ -319,7 +447,7 @@ subroutine netcdf_read_checkpoint(itDone)
     call ckp_chk(nf90_get_att(ncid, NF90_GLOBAL, 'par_nstep', nst))
     if (nstep < itDone) then
         write(*,*) 'checkpoint: cannot resume past nstep: checkpoint at step ', itDone, ', par.nstep = ', nstep
-        stop 15
+        call ckp_die()
     endif
     if (nst(1) /= nstep) write(*,*) 'checkpoint: note: nstep was ', nst(1), ' when written, resuming with ', nstep
     call ckp_walk(ncid, 3, itDone, ii(4), sc, ii)

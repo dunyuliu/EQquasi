@@ -12,6 +12,7 @@ MODULE globalvar
     ! Steps accumulated in cons since it was last zeroed (ddS2tApply far-field
     ! proportionality tolerance scales with it: round-off grows like n*eps).
     integer (kind = 8) :: s2t_far_nacc = 0
+    integer (kind=4) :: ckp_inhash(2) = 0 ! hash of the on-fault input as loaded (set by ckp_hash_inputs), stored in and compared against the checkpoint (issue 272).
     integer (kind=4) :: checkpoint_every = 0 ! par.checkpoint_every: steps between mid-cycle checkpoints, 0 = off (issue 272).
     integer (kind=4) :: itStart = 1 ! first step of the time loop (resume: checkpoint step + 1).
     logical :: ckpExists = .false.

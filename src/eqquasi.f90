@@ -247,6 +247,7 @@ subroutine checkAndReport(currentProcID)
     ! cycle. It used to sit inside the icstart==1 branch only, which left
     ! cycles 2..N of a multi-cycle run unchecked -- "refuses instead of
     ! silently clamping" held at cold start alone.
+    call ckp_hash_inputs
     call checkNormalStressCaps 
     
     ! par.solver = 3 writes the mesh files itself, each rank its own part.

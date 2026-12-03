@@ -1800,10 +1800,12 @@ def test_checkpoint_resume_is_bit_identical(ckp_reference, style):
 @pytest.mark.e2e_fast
 def test_checkpoint_resume_from_nonzero_slip_is_bit_identical(ckp_reference):
     """Resume from a checkpoint taken after the fault has slipped (step 90 of
-    101), so the restored fltslp, state and stress are non-trivial, and
-    reproduce the uninterrupted run's result/cycle0 exactly (#272). The test
-    first asserts the checkpoint's slip is non-zero, so it cannot pass on a
-    zero-slip resume point."""
+    101), so the restored accumulated slip (slp4fri), displacement (resu) and
+    stress are non-trivial, and reproduce the uninterrupted run's result/cycle0
+    exactly (#272). The test first asserts those are non-zero, so it cannot
+    pass on a zero-slip resume point. fltslp is not asserted: no code path
+    ever assigns it, it is 0.0 at every step (measured: slp4fri max 0.288 m,
+    resu max 0.043 m at step 90)."""
     import netCDF4
     import numpy as np
     workdir = _ckp_new("resumeC", 90, 30)
@@ -1813,9 +1815,12 @@ def test_checkpoint_resume_from_nonzero_slip_is_bit_identical(ckp_reference):
     assert it == 90, f"checkpoint step {it}, expected 90"
     with netCDF4.Dataset(os.path.join(workdir, "scratch", "checkpoint.r.nc")) as d:
         d.set_auto_mask(False)
-        slip = np.asarray(d.variables["fltslp"][...], dtype=float)
-    assert slip.size > 0 and np.isfinite(slip).all() and np.abs(slip).max() > 0.0, \
-        f"checkpoint at step {it} has zero slip (max |fltslp| = {np.abs(slip).max() if slip.size else 'empty'}); not a non-zero-slip resume point"
+        slip = np.asarray(d.variables["slp4fri"][...], dtype=float)
+        resu = np.asarray(d.variables["resu"][...], dtype=float)
+    assert slip.size > 0 and np.isfinite(slip).all() and slip.max() > 0.0, \
+        f"checkpoint at step {it} has zero slip (max slp4fri = {slip.max() if slip.size else 'empty'}); not a non-zero-slip resume point"
+    assert resu.size > 0 and np.isfinite(resu).all() and np.abs(resu).max() > 0.0, \
+        f"checkpoint at step {it} has zero displacement (resu)"
     with open(os.path.join(workdir, "user_defined_params.py"), "a") as f:
         f.write(f"par.nstep = {CKP_NSTEP}\n")
     rc, out = _ckp_setup(workdir, "--force")
@@ -1878,3 +1883,55 @@ def test_checkpoint_stale_with_every_zero_aborts(ckp_stub):
     rc, out = _ckp_phase1(workdir, timeout=300)
     assert rc != 0, f"stale checkpoint with checkpoint_every 0 did not abort\n{out[-2000:]}"
     assert "stale checkpoint with par.checkpoint_every = 0" in out, out[-2000:]
+
+
+def _ckp_edit_model_line(workdir, lineno, new):
+    """Replace line `lineno` (1-based) of input/model.txt by `new`."""
+    model = os.path.join(workdir, "input", "model.txt")
+    lines = open(model).read().splitlines()
+    lines[lineno - 1] = new
+    with open(model, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def _ckp_edit_nc_dc(workdir):
+    import netCDF4
+    with netCDF4.Dataset(os.path.join(workdir, "input", "on_fault_vars_input.nc"), "r+") as d:
+        dc = d.variables["Dc"]
+        v = dc[...]
+        v[0, 0, 0] = v[0, 0, 0] * 1.01
+        dc[...] = v
+
+
+# (name, edit, field the refusal must name). Line numbers: model.txt as written
+# by case.setup (24 nt_output_stress, 25 eqquasi_mode, 8 vp vs rho).
+CKP_STALE_EDITS = [
+    ("friction_Dc_input", lambda w: _ckp_edit_nc_dc(w), "onfault_input_hash"),
+    ("material_rho", lambda w: _ckp_edit_model_line(w, 8, "6000.0  3464.0  2671.0"), "mat0"),
+    ("nt_output_stress", lambda w: _ckp_edit_model_line(w, 24, "50"), "nt_output_stress"),
+    ("eqquasi_mode", lambda w: _ckp_edit_model_line(w, 25, "2"), "eqquasi_mode"),
+]
+
+
+@pytest.mark.e2e_fast
+@pytest.mark.parametrize("name,edit,field", CKP_STALE_EDITS, ids=[e[0] for e in CKP_STALE_EDITS])
+def test_checkpoint_refused_when_constants_change(ckp_stub, name, edit, field):
+    """A checkpoint written under other friction/material constants, output
+    interval or run mode is refused: non-zero exit, message names the field."""
+    workdir = _ckp_copy(ckp_stub, f"stale_{name}")
+    sizes_before = os.path.getsize(os.path.join(workdir, "scratch", "checkpoint.r.nc"))
+    edit(workdir)
+    rc, out = _ckp_phase1(workdir, timeout=300)
+    assert rc != 0, f"checkpoint accepted after editing {name}\n{out[-2000:]}"
+    assert f"checkpoint mismatch in {field}" in out, out[-2000:]
+    assert os.path.getsize(os.path.join(workdir, "scratch", "checkpoint.r.nc")) == sizes_before
+
+
+@pytest.mark.e2e_fast
+def test_checkpoint_nstep_may_differ_on_resume(ckp_stub):
+    """Extending a run (par.nstep raised) is intended: only a note, no refusal."""
+    workdir = _ckp_copy(ckp_stub, "nstep_note")
+    _ckp_edit_model_line(workdir, 26, "25")
+    rc, out = _ckp_phase1(workdir, timeout=300)
+    assert rc == 0, out[-2000:]
+    assert "note: nstep was" in out, out[-2000:]

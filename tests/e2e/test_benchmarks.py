@@ -64,11 +64,10 @@ def _marks(c):
 ALL = [pytest.param(c, marks=_marks(c)) for c in C.CASES]
 IDS = [C.case_id(c) for c in C.CASES]
 
-# The one case with no reference directory yet. Its tests keep skipping at run
-# time ("no reference at ..."); whether to freeze a reference or drop the case
-# is an owner decision pending on PATHWAY_FORWARD.md row 1 (brief item D1).
-# Any other case without a reference directory is an error at collection.
-PENDING_REFERENCE = {"test.bp1002.qdc.zone.2500"}
+# Cases with no reference directory yet skip at run time ("no reference at
+# ..."). Empty: every case has a reference. A case without one that is not
+# listed here is an error at collection.
+PENDING_REFERENCE = set()
 
 
 def holding(cases, holds):

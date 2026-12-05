@@ -85,8 +85,9 @@ screen is not meaningful with value 2.
 Value 2 stops a run, with a nonzero exit, in these cases. A trial step whose
 effective normal stress is not compressive is rejected and repeated with a
 smaller size (the log names each such rejection); code 508 follows only when
-the step can shrink no further, or when the state the run starts from or an
-accepted state is not compressive. Code 514: the error estimate is not
+the step can shrink no further, when the state the run starts from or an
+accepted state is not compressive, or when the first trial evaluation at the
+start of the run (the starting-step estimate at t0 + h) is not compressive. Code 514: the error estimate is not
 finite, the step no longer advances the time, or more than 30 % of at least
 50 attempted steps were rejected. Code 513: `nstep` ran out before `tmax`
 was reached; raise `nstep`.

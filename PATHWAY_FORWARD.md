@@ -733,6 +733,23 @@ build, run and traps are in `CLAUDE.md`.
    The owner's reason, next message: "otherwise the prs will pile up"
    (verbatim.) So the measure is the count of open pull requests: it
    goes down before anything new is opened.
+   Owner, 2026-12-05 09:36 CST, answering the daily brief of 09:07 CST:
+   "as recommended. self pace self evovle and develop /autopilot" and
+   then "no budget" (both verbatim.) The brief's one question was: "1.
+   Per-node time stepping: A) keep constant `xi` as default and build a
+   second reference set at cap 0.1 (recommended); B) same at cap 0.2;
+   C) make per-node the default at 0.1, which changes existing cases;
+   D) opt-in only." Read as (a reading): option A. The constant `xi`
+   stays the default; a second reference set is built with per-node
+   stepping (`par.xi_gamma = pi/4`) and `par.xi = 0.1` as the cap, beside
+   the existing sets (location and names decided under the 2026-12-02
+   delegation and stated on row 6 before use; 1 rank, rule 8b
+   provenance), each recording steps, run time, event times and peak
+   slip rate against its constant-`xi` counterpart. This replaces the
+   2026-11-23 reading of 0.2 as the cap. Phasing out constant `xi` (row
+   6 step 3) still waits for the owner's word. The run continues with
+   no end date, self-paced, proposing and developing its own next work
+   under the 2026-11-25 and 2026-12-02 paragraphs, limits unchanged.
    (h) end state, owner 2026-11-13: "in the end, mumps is a choice o petcs".
    One PETSc time loop; MUMPS, BDDC and AMG are solver choices inside it and
    `solveTimeLoopMUMPS.f90` retires. Before it retires: PETSc-with-MUMPS

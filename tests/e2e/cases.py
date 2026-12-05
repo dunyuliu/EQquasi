@@ -95,8 +95,8 @@ CASES = [
     # bp1002 with the VW patch held fixed in area and distance from the
     # step-over while the segments are made unequal (A 57.5 km, B 102.5 km).
     # UNVERIFIED: data/test.bp1002.qdc.zone.2500/cycle0 (frozen 2026-12-03 from
-    # a 1-rank run) is a regression lock, not a validation. The compset runs
-    # 101 steps, not a full cycle; 155 km mesh.
+    # a 1-rank run) is a 101-step regression lock of the first reference, not
+    # a validation and not a full cycle. 155 km mesh, 5356 elements.
     ("test.bp1002.qdc.zone.2500", "test.bp1002.qdc.zone.2500", {}, "cycle0", "full"),
     # BP5 dip90 with only the surface kinked 10 deg (user-designed control;
     # the result it locks: rupture crosses the bend freely under BP5

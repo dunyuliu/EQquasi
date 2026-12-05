@@ -1856,6 +1856,47 @@ def _ckp_copy(src, name):
     return dst
 
 
+CKP_DROPPED = ["fric_rsf_a", "fric_rsf_deltaa0", "fric_rsf_b", "fric_rsf_Dc", "fric_rsf_r0",
+               "fric_rsf_v0", "fric_rsf_vinix", "fric_rsf_viniz", "fric_rsf_fw", "fric_rsf_vw",
+               "fric_rsf_deltavw0", "fric_tp_a_th", "fric_tp_rouc", "fric_tp_lambda", "fric_tp_h",
+               "fric_tp_a_hy", "fric_tp_deltaa_hy0", "fric_ww", "fric_w", "fric_ini_sliprate",
+               "fric_tp_Tini", "fric_tp_pini"]
+
+
+@pytest.mark.e2e_fast
+def test_checkpoint_omits_never_set_fric_constants(ckp_stub):
+    """1.26.3: the 22 fric_* constants nothing ever set are not written to the
+    checkpoint (friclaw 3 here); fric_pc_L, which is set, still is. The
+    constants are global attributes; variables are checked too."""
+    import netCDF4
+    assert len(CKP_DROPPED) == 22
+    with netCDF4.Dataset(os.path.join(ckp_stub, "scratch", "checkpoint.r.nc")) as d:
+        names = set(d.ncattrs()) | set(d.variables)
+        friclaw = int(d.getncattr("friclaw")[0] if hasattr(d.getncattr("friclaw"), "__len__") else d.getncattr("friclaw"))
+    assert friclaw == 3, f"stub case has friclaw {friclaw}, expected 3"
+    assert "fric_pc_L" in names, "fric_pc_L missing from the checkpoint"
+    assert not (names & set(CKP_DROPPED)), f"dropped names still written: {sorted(names & set(CKP_DROPPED))}"
+
+
+@pytest.mark.e2e_fast
+def test_checkpoint_with_old_fric_constants_still_resumes(ckp_stub):
+    """A checkpoint written before 1.26.3 carries the 22 dropped attributes;
+    the resume ignores them (ckp_ad read mode fetches only the names it walks)."""
+    import netCDF4
+    import numpy as np
+    workdir = _ckp_copy(ckp_stub, "oldfric")
+    with netCDF4.Dataset(os.path.join(workdir, "scratch", "checkpoint.r.nc"), "r+") as d:
+        for nm in CKP_DROPPED:
+            d.setncattr(nm, np.array([1.0e300]))
+    with open(os.path.join(workdir, "user_defined_params.py"), "a") as f:
+        f.write("par.nstep = 30\n")
+    rc, out = _ckp_setup(workdir, "--force")
+    assert rc == 0, f"case.setup --force exit {rc}\n{out[-3000:]}"
+    rc, out = _ckp_run(["bash", "run.sh"], workdir, 600)
+    assert rc == 0, f"resumed run.sh exit {rc}\n{out[-3000:]}"
+    assert "resuming cycle" in out, f"run.sh did not resume:\n{out[:1500]}"
+
+
 @pytest.mark.e2e_fast
 def test_checkpoint_cycle_mismatch_exits_15(ckp_stub):
     import netCDF4

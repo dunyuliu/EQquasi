@@ -167,7 +167,7 @@ end subroutine ckp_adv
 ! The constants of the run (model.txt, mat_het.txt and the on-fault input) as read into
 ! memory: stored in the checkpoint and compared on resume, so a checkpoint
 ! written under other friction or material constants is refused. Only the
-! fric_* entries the friction law reads are walked (the rest are never set).
+! fric_* entries that are set are walked: fric_pc_L and, for friclaw 1, fric_sw_*.
 subroutine ckp_consts(ncid, mode)
     integer, intent(in) :: ncid, mode
     call ckp_ai(ncid, mode, 'eqquasi_mode', (/ eqquasi_mode /))
@@ -199,34 +199,6 @@ subroutine ckp_consts(ncid, mode)
         call ckp_ad(ncid, mode, 'fric_sw_fs', fric_sw_fs)
         call ckp_ad(ncid, mode, 'fric_sw_fd', fric_sw_fd)
         call ckp_ad(ncid, mode, 'fric_sw_D0', fric_sw_D0)
-    endif
-    if (friclaw >= 3) then
-        call ckp_ad(ncid, mode, 'fric_rsf_a', fric_rsf_a)
-        call ckp_ad(ncid, mode, 'fric_rsf_deltaa0', fric_rsf_deltaa0)
-        call ckp_ad(ncid, mode, 'fric_rsf_b', fric_rsf_b)
-        call ckp_ad(ncid, mode, 'fric_rsf_Dc', fric_rsf_Dc)
-        call ckp_ad(ncid, mode, 'fric_rsf_r0', fric_rsf_r0)
-        call ckp_ad(ncid, mode, 'fric_rsf_v0', fric_rsf_v0)
-        call ckp_ad(ncid, mode, 'fric_rsf_vinix', fric_rsf_vinix)
-        call ckp_ad(ncid, mode, 'fric_rsf_viniz', fric_rsf_viniz)
-    endif
-    if (friclaw >= 4) then
-        call ckp_ad(ncid, mode, 'fric_rsf_fw', fric_rsf_fw)
-        call ckp_ad(ncid, mode, 'fric_rsf_vw', fric_rsf_vw)
-        call ckp_ad(ncid, mode, 'fric_rsf_deltavw0', fric_rsf_deltavw0)
-    endif
-    if (friclaw >= 5) then
-        call ckp_ad(ncid, mode, 'fric_tp_a_th', fric_tp_a_th)
-        call ckp_ad(ncid, mode, 'fric_tp_rouc', fric_tp_rouc)
-        call ckp_ad(ncid, mode, 'fric_tp_lambda', fric_tp_lambda)
-        call ckp_ad(ncid, mode, 'fric_tp_h', fric_tp_h)
-        call ckp_ad(ncid, mode, 'fric_tp_a_hy', fric_tp_a_hy)
-        call ckp_ad(ncid, mode, 'fric_tp_deltaa_hy0', fric_tp_deltaa_hy0)
-        call ckp_ad(ncid, mode, 'fric_ww', fric_ww)
-        call ckp_ad(ncid, mode, 'fric_w', fric_w)
-        call ckp_ad(ncid, mode, 'fric_ini_sliprate', fric_ini_sliprate)
-        call ckp_ad(ncid, mode, 'fric_tp_Tini', fric_tp_Tini)
-        call ckp_ad(ncid, mode, 'fric_tp_pini', fric_tp_pini)
     endif
 end subroutine ckp_consts
 

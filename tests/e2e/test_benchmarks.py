@@ -1934,3 +1934,209 @@ def test_checkpoint_nstep_may_differ_on_resume(ckp_stub):
     rc, out = _ckp_phase1(workdir, timeout=300)
     assert rc == 0, out[-2000:]
     assert "note: nstep was" in out, out[-2000:]
+
+
+@pytest.mark.e2e_fast
+def test_rk45_integrator_runs_to_tmax_beside_the_existing_loop():
+    """par.time_integrator = 2 (adaptive RK45, src/solveTimeLoopPETScDD.f90 rkStep)
+    runs the C.RK45_ROW case (test.bp5.qdc.2000, par.solver = 4, dx = 4000 m, 2
+    ranks) to par.tmax with the default par.rk_* tolerances, and par.time_integrator
+    absent (= 1) runs the same case to the same time with the existing loop.
+
+    Both stop on par.tmax (not on par.nstep), at the same final time; the value 1
+    run prints no RK45 line; the value 2 log holds one RK45 line per accepted step
+    and a summary whose accepted count is the number of global.dat rows, with at
+    most 30 % of the attempts rejected. At the common final time the peak slip
+    rate, the along-strike slip and the state variable of the two agree within
+    C.RK45_TOL (measured there). The traction at rupture start and end
+    (cplot_ruptarea_trac_slip.txt, columns 3 and 4) is recorded by value 2 at as
+    many nodes as by value 1. Steps, operator products, seconds per step, set-up
+    time and memory of both are printed and written to rk45_metrics.json."""
+    if not _binary_has_petsc():
+        pytest.skip("this binary was built without PETSc (par.solver = 4 unavailable)")
+    import math
+    import netCDF4
+    import numpy as np
+    compset, over, lines = C.RK45_ROW
+    nstep = int(re.search(r"par\.nstep = (\d+)", lines).group(1))
+    log, g, nc, cp, perf = {}, {}, {}, {}, {}
+
+    def grab(pat, text):
+        m = re.search(pat, text)
+        return float(m.group(1)) if m else None
+
+    for name, extra in (("ti1", ""), ("ti2", "par.time_integrator = 2\n")):
+        workdir = os.path.join(WORK_ROOT, "e2e.rk45." + name)
+        e = C.env()
+        shutil.rmtree(workdir, ignore_errors=True)
+        subprocess.run([str(ROOT / "scripts" / "create.newcase"), workdir, compset],
+                       cwd=str(ROOT), env=e, check=True, capture_output=True)
+        udp = os.path.join(workdir, "user_defined_params.py")
+        C.apply_overrides(udp, over)
+        with open(udp, "a") as f:
+            f.write(lines + extra)
+        subprocess.run(["./case.setup"], cwd=workdir, env=e, check=True, capture_output=True)
+        r = subprocess.run(["bash", "run.sh"], cwd=workdir, env=e, capture_output=True, text=True, timeout=900)
+        assert r.returncode == 0, f"{name}: run.sh exit {r.returncode}\n{r.stdout[-3000:]}"
+        with open(os.path.join(workdir, "log", "cycle0.log")) as f:
+            log[name] = f.read()
+        cyc = os.path.join(workdir, "result", "cycle0")
+        g[name] = C.read_any(os.path.join(cyc, "global.dat"))
+        with netCDF4.Dataset(os.path.join(cyc, "fault.r.nc")) as d:
+            d.set_auto_mask(False)
+            nc[name] = {v: np.asarray(d.variables[v][...], dtype=float) for v in ("slips", "state_variable")}
+        cp[name] = np.loadtxt(os.path.join(cyc, "cplot_ruptarea_trac_slip.txt"), ndmin=2)
+        perf[name] = {"version": json.load(open(os.path.join(cyc, "runInfo.json")))["version"],
+                      "steps": len(g[name]),
+                      "time_loop_s": grab(r"= Time loop\s+=\s+(\S+)", log[name]),
+                      "seconds_per_step": grab(r"= Seconds per step\s+=\s+(\S+)", log[name]),
+                      "factorization_s": grab(r"= Factorization\s+=\s+(\S+)", log[name]),
+                      "operator_build_s": grab(r"EQ_S2T built sec\D*([0-9.Ee+-]+)", log[name]),
+                      "peak_rss_mb_largest_rank": grab(r"largest rank, sum\s+=\s+(\S+)", log[name])}
+    assert "RK45" not in log["ti1"], "the default integrator printed an RK45 line"
+    assert "the run stops at par.tmax" in log["ti1"] and "the run stops at par.tmax" in log["ti2"]
+    m = re.search(r"RK45 summary accepted=(\d+) rejected=(\d+) rejected_fraction=\s*(\S+) operator_products=(\d+) "
+                  r"accepted_below_dt=(\d+)", log["ti2"])
+    assert m, f"no RK45 summary in the value 2 log:\n{log['ti2'][-2000:]}"
+    acc, rej, prod, below = int(m.group(1)), int(m.group(2)), int(m.group(4)), int(m.group(5))
+    assert acc == len(g["ti2"]), f"RK45 accepted {acc} steps but global.dat holds {len(g['ti2'])} rows"
+    assert len(re.findall(r"^RK45 step=", log["ti2"], re.M)) == len(g["ti2"])
+    assert rej <= 0.3 * (acc + rej), f"{rej} of {acc + rej} attempted steps rejected"
+    last = re.findall(r"^RK45 step=.*below_dt_total=(\d+)\s*$", log["ti2"], re.M)
+    assert last and int(last[-1]) == below, "the per-step below_dt_total does not end at the summary's count"
+    for name in ("ti1", "ti2"):
+        assert len(g[name]) < nstep, f"{name}: stopped on par.nstep, not on par.tmax"
+        assert abs(g[name][-1, 0] - C.RK45_TMAX) <= 1e-12 * C.RK45_TMAX, \
+            f"{name}: final time {g[name][-1, 0]!r}, par.tmax {C.RK45_TMAX!r}"
+    d = abs(math.log10(g["ti2"][-1, 1] / g["ti1"][-1, 1]))
+    dslip = float(np.abs(nc["ti2"]["slips"] - nc["ti1"]["slips"]).max() / np.abs(nc["ti1"]["slips"]).max())
+    dstate = float(np.abs(nc["ti2"]["state_variable"] - nc["ti1"]["state_variable"]).max()
+                   / np.abs(nc["ti1"]["state_variable"]).max())
+    ntr = {name: [int(np.count_nonzero(cp[name][:, k])) for k in (2, 3)] for name in cp}
+    perf["ti1"]["operator_products"] = 2 * len(g["ti1"])
+    perf["ti2"].update(operator_products=prod, accepted=acc, rejected=rej, accepted_below_dt=below)
+    rec = {"tmax_s": C.RK45_TMAX, "peak_slip_rate": {n: float(g[n][-1, 1]) for n in g},
+           "log10_peak_slip_rate": d, "slip": dslip, "state": dstate,
+           "nodes_with_traction_at_rupture_start_end": ntr, "runs": perf}
+    with open(os.path.join(WORK_ROOT, "e2e.rk45.ti2", "rk45_metrics.json"), "w") as f:
+        json.dump(rec, f, indent=1)
+    print("\nRK45 beside the existing loop: " + json.dumps(rec))
+    assert perf["ti1"]["version"] == perf["ti2"]["version"]
+    assert d <= C.RK45_TOL["log10_peak_slip_rate"], \
+        (f"peak slip rate at t = {C.RK45_TMAX} s: value 1 {g['ti1'][-1, 1]!r}, value 2 {g['ti2'][-1, 1]!r}, "
+         f"|log10 ratio| {d:.4f} > {C.RK45_TOL['log10_peak_slip_rate']}")
+    assert dslip <= C.RK45_TOL["slip"], f"along-strike slip differs by {dslip:.4f} of its largest value"
+    assert dstate <= C.RK45_TOL["state"], f"state variable differs by {dstate:.4f} of its largest value"
+    assert [n > 0 for n in ntr["ti1"]] == [n > 0 for n in ntr["ti2"]], \
+        f"traction at rupture start/end recorded at {ntr['ti1']} nodes by value 1 and {ntr['ti2']} by value 2"
+
+
+# Combinations par.time_integrator = 2 and par.tmax do not support: each stops
+# with its message; none falls back to the default integrator.
+# id -> (compset, parameter lines, stage that must fail, message, MPI error code or None).
+RK45_REFUSALS = {
+    "bp8": ("test.bp8.qdc.gs.10", "par.solver = 4\npar.time_integrator = 2\n", "run",
+            "par.time_integrator = 2 (RK45) supports bp 5 and 7 only", 511),
+    "solver3": ("test.bp5.qdc.2000", "par.solver = 3\npar.time_integrator = 2\n", "run",
+                "par.time_integrator = 2 (RK45) needs par.solver = 4", 511),
+    "tmax_solver1": ("test.bp5.qdc.2000", "par.solver = 1\npar.tmax = 1.0\n", "run",
+                     "par.tmax is honoured by par.solver = 3 and 4 only", 511),
+    "value3": ("test.bp5.qdc.2000", "par.solver = 4\npar.time_integrator = 3\n", "setup",
+               "par.time_integrator must be 1 (existing loop) or 2 (RK45)", None),
+    "xi_gamma": ("test.bp5.qdc.2000", "par.solver = 4\npar.time_integrator = 2\npar.xi_gamma = 0.25\n", "setup",
+                 "par.time_integrator = 2 (RK45) does not apply par.xi_gamma", None),
+}
+
+
+@pytest.mark.e2e_fast
+@pytest.mark.parametrize("case", sorted(RK45_REFUSALS))
+def test_rk45_unsupported_combination_fails_loudly(case):
+    """BP8 with par.time_integrator = 2, value 2 with a solver other than 4, and
+    par.tmax with solver 1 end run.sh with a nonzero exit, the refusal's message
+    and MPI error code 511, before any operator is built; a value other than 1 or
+    2 is refused by case.setup. The solver's guard (src/eqquasi.f90) runs before
+    any PETSc branch, so these run on every build."""
+    compset, extra, stage, message, code = RK45_REFUSALS[case]
+    workdir = os.path.join(WORK_ROOT, "e2e.rk45_refuse." + case)
+    e = C.env()
+    shutil.rmtree(workdir, ignore_errors=True)
+    subprocess.run([str(ROOT / "scripts" / "create.newcase"), workdir, compset],
+                   cwd=str(ROOT), env=e, check=True, capture_output=True)
+    with open(os.path.join(workdir, "user_defined_params.py"), "a") as f:
+        f.write(extra + "par.HPC_ncpu = 2\npar.nstep = 3\n")
+    s = subprocess.run(["./case.setup"], cwd=workdir, env=e, capture_output=True, text=True)
+    if stage == "setup":
+        assert s.returncode != 0, f"{case}: case.setup accepted the value"
+        assert message in s.stdout + s.stderr, f"{case}: case.setup failed without '{message}'\n{s.stderr[-2000:]}"
+        return
+    assert s.returncode == 0, f"{case}: case.setup failed\n{s.stderr[-2000:]}"
+    r = subprocess.run(["bash", "run.sh"], cwd=workdir, env=e, capture_output=True, text=True, timeout=600)
+    log_path = os.path.join(workdir, "log", "cycle0.log")
+    out = r.stdout + r.stderr + (open(log_path).read() if os.path.exists(log_path) else "")
+    assert r.returncode != 0, f"{case}: run.sh exit 0, the combination was accepted"
+    assert message in out, f"{case}: exit {r.returncode} without '{message}'\n{out[-2000:]}"
+    assert re.search(rf"[Ee]rrorcode:?\s*{code}\b", out), f"{case}: no MPI error code {code}\n{out[-2000:]}"
+    assert "EQ_S2T built sec" not in out, f"{case}: the operator was built before the refusal"
+
+
+# Run-time stops of par.time_integrator = 2 and the trial-stage rejection, on the
+# C.RK45_ROW case. PETSC_OPTIONS -eq_rk_plant_508 <n> (test hook, rkStep): stage 4
+# of attempt k is given a non-compressive effective normal stress, for every k
+# that is a multiple of n (n > 0) or every k >= -n (n < 0).
+# id -> (par.nstep, PETSC_OPTIONS, run must succeed, message, MPI error code or None).
+RK45_PATHS = {
+    # par.nstep runs out before par.tmax: an incomplete run, not a result.
+    "nstep_exhausted": (5, "", False, "steps ran out at t =", 513),
+    # one planted trial stage in seven: the attempt is rejected, the run completes.
+    "trial_508_rejected": (2000, "-eq_rk_plant_508 7", True,
+                           "RK45: step rejected, effective normal stress not compressive at a trial stage", None),
+    # every attempt from the third: the step shrinks until it no longer advances the time.
+    "trial_508_at_minimum_step": (2000, "-eq_rk_plant_508 -3", False, "no step size avoids it. Stopping (code 508)", 508),
+    # every second attempt: half of the attempts are rejected.
+    "rejected_fraction": (2000, "-eq_rk_plant_508 2", False, "attempted steps were rejected (more than 30 %)", 514),
+}
+
+
+@pytest.mark.e2e_fast
+@pytest.mark.parametrize("case", sorted(RK45_PATHS))
+def test_rk45_stops_and_trial_stage_rejection(case):
+    """par.time_integrator = 2: par.nstep running out before par.tmax ends run.sh
+    with a nonzero exit and code 513; a non-compressive effective normal stress at
+    a trial stage rejects the attempt and the run still reaches par.tmax, without
+    the code-508 banner; the same at every attempt stops with code 508 once the
+    step no longer advances the time; more than 30 % of at least 50 attempts
+    rejected stops with code 514."""
+    if not _binary_has_petsc():
+        pytest.skip("this binary was built without PETSc (par.solver = 4 unavailable)")
+    nstep, options, succeeds, message, code = RK45_PATHS[case]
+    compset, over, lines = C.RK45_ROW
+    workdir = os.path.join(WORK_ROOT, "e2e.rk45_path." + case)
+    e = C.env()
+    if options:
+        e["PETSC_OPTIONS"] = options
+    shutil.rmtree(workdir, ignore_errors=True)
+    subprocess.run([str(ROOT / "scripts" / "create.newcase"), workdir, compset],
+                   cwd=str(ROOT), env=e, check=True, capture_output=True)
+    udp = os.path.join(workdir, "user_defined_params.py")
+    C.apply_overrides(udp, over)
+    with open(udp, "a") as f:
+        f.write(lines + f"par.time_integrator = 2\npar.nstep = {nstep}\n")
+    subprocess.run(["./case.setup"], cwd=workdir, env=e, check=True, capture_output=True)
+    r = subprocess.run(["bash", "run.sh"], cwd=workdir, env=e, capture_output=True, text=True, timeout=900)
+    log_path = os.path.join(workdir, "log", "cycle0.log")
+    out = r.stdout + r.stderr + (open(log_path).read() if os.path.exists(log_path) else "")
+    assert message in out, f"{case}: exit {r.returncode} without '{message}'\n{out[-3000:]}"
+    if succeeds:
+        assert r.returncode == 0, f"{case}: run.sh exit {r.returncode}\n{out[-3000:]}"
+        assert "EFFECTIVE NORMAL STRESS IS NO LONGER COMPRESSIVE" not in out, \
+            f"{case}: a trial stage printed the code-508 banner"
+        m = re.search(r"RK45 summary accepted=(\d+) rejected=(\d+)", out)
+        assert m and int(m.group(2)) >= 1, f"{case}: no rejected step in the summary\n{out[-2000:]}"
+        g = C.read_any(os.path.join(workdir, "result", "cycle0", "global.dat"))
+        assert abs(g[-1, 0] - C.RK45_TMAX) <= 1e-12 * C.RK45_TMAX, f"{case}: final time {g[-1, 0]!r}"
+        print(f"\n{case}: accepted {m.group(1)}, rejected {m.group(2)}")
+    else:
+        assert r.returncode != 0, f"{case}: run.sh exit 0\n{out[-3000:]}"
+        assert re.search(rf"[Ee]rrorcode:?\s*{code}\b", out), f"{case}: no MPI error code {code}\n{out[-2000:]}"
+        assert not os.path.exists(os.path.join(workdir, "result", "cycle0", "runInfo.json")), \
+            f"{case}: a stopped run left a runInfo.json"

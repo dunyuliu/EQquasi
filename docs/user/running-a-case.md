@@ -43,6 +43,60 @@ Edit `user_defined_params.py`. Every setting is an attribute of `par`; see
 * `nt_out` -- how often (in steps) fault and volume snapshots are written.
 * `dx` -- the on-fault element size, in metres.
 
+### Time integrator and final time
+
+`time_integrator` selects how a cycle is advanced in time.
+
+* `1` (the default) is the loop every reference result was made with. Each
+  step takes an explicit (Euler) predictor of the fault displacement, a
+  trapezoidal corrector, a Newton solve for the slip rate after each of the
+  two, and then one exponential update of the state at the corrected slip
+  rate. The step size is `xi*Dc/Vmax` (per node when `xi_gamma > 0`), rounded
+  down to a whole number of base steps `dt`, never below `dt`, and capped by
+  `dtmax`.
+* `2` is an adaptive Runge-Kutta integrator, the Dormand-Prince 5(4) pair
+  (Dormand and Prince, 1980), experimental. Its unknowns are the fault
+  displacement and the state (ln(V0*theta/Dc) for `friclaw = 3`, psi for
+  `friclaw = 4`); the slip rate comes from the same Newton solve at every
+  stage. An attempted step costs 6 slip-to-traction products (value 1: 2 per
+  step) and is accepted or repeated with a smaller size from its own error
+  estimate. `xi` is not applied (`xi_gamma > 0` is refused) and the step may fall below
+  `dt`; `dtmax` still caps it. The first step size comes from the initial
+  rates (Hairer, Norsett and Wanner, 1993). The error tolerances are
+  `rk_rtol`, `rk_atol_slip` and `rk_atol_state`, and `rk_safety` is the
+  safety factor of the step-size controller (see [Parameters](parameters.md));
+  `case.setup` writes the four to `model.txt`, and the solver has no values
+  of its own.
+
+Value 2 runs with `solver = 4`, `bp = 5` or `7`, `friclaw = 3` or `4`,
+`fric_pc_L = 0` and `xi_gamma = 0` only, and only the first cycle: it cannot continue from a
+previous cycle, and, as with value 1, a run that was killed starts again from
+step 0. Any other combination stops with code 511; nothing falls back to
+value 1. BP8 is refused because its pore pressure is advanced once per step.
+
+With value 2 the cycle log holds one line per accepted step,
+`RK45 step= ... t= ... h= ... dtev= ... err= ... Vmax= ... rej_step= ... rej_total= ... below_dt_total= ...`
+(`h` the step taken, `dtev` the `xi*Dc/Vmax` value for comparison, `err` the
+error norm, at most 1), and one `RK45 summary` line with the accepted and
+rejected steps and the number of products. `below_dt_total` counts the
+accepted steps so far that were shorter than `dt`. The `pma` value printed on
+screen is not meaningful with value 2.
+
+Value 2 stops a run, with a nonzero exit, in these cases. A trial step whose
+effective normal stress is not compressive is rejected and repeated with a
+smaller size (the log names each such rejection); code 508 follows only when
+the step can shrink no further, or when the state the run starts from or an
+accepted state is not compressive. Code 514: the error estimate is not
+finite, the step no longer advances the time, or more than 30 % of at least
+50 attempted steps were rejected. Code 513: `nstep` ran out before `tmax`
+was reached; raise `nstep`.
+
+`tmax` (seconds, default 0 = off) stops a run at that simulated time; the last
+step is cut to end on it. `nstep` and the slip-rate exit still apply if they
+come first. It is honoured by both integrators with `solver = 3` or `4`
+(`solver = 1` or `2` stops with code 511), so two runs can be compared at one
+time instead of one step count.
+
 ## Set up
 
 ```

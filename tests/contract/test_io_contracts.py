@@ -203,3 +203,84 @@ def test_fdc_quasi_static_phase_runs_until_rupture():
         body = body.split("end subroutine")[0]
         assert re.search(r"if \(eqquasi_mode == 2\) then\s*\n\s*write\(\*,\*\) 'WARNING",
                          body), f"{f}: mode 2 reaching nstep must warn"
+
+
+def test_time_integrator_one_is_the_default_and_the_only_value_a_compset_uses():
+    """par.time_integrator = 1, the loop every reference result was made with,
+    stays the default at each place a default lives (defaultParameters.py, the
+    Fortran module, and read_input.f90 for a model.txt without the line); no
+    compset selects another value; par.tmax defaults to off. Values other than
+    1 and 2 are refused by case.setup and by the solver, and value 2 refuses
+    every combination it does not support instead of falling back."""
+    from conftest import ROOT
+
+    py = read("scripts/defaultParameters.py")
+    assert re.search(r"^\s*time_integrator\s*=\s*1\s*(#|$)", py, re.M)
+    assert re.search(r"^\s*tmax\s*=\s*0\.0\s*(#|$)", py, re.M)
+    gv = strip_fortran_comments(read("src/globalvar.f90"))
+    assert "integer (kind=4) :: time_integrator = 1" in gv
+    assert "real (kind=dp) :: tmax = 0.0d0" in gv
+    ri = strip_fortran_comments(read("src/read_input.f90"))
+    body = ri.split("index(adjustl(capsLine), 'time_integrator') == 1")
+    assert len(body) == 2, "read_input.f90 no longer reads a 'time_integrator' keyword line"
+    assert \
+        "time_integrator = 1\n" in body[0][-200:], \
+        "the default before the optional model.txt line is no longer 1"
+    assert "(time_integrator /= 1 .and. time_integrator /= 2)" in body[1]
+    setup = strip_python_comments(read("scripts/case.setup"))
+    assert "if par.time_integrator not in (1, 2):" in setup
+    assert 'f.write("time_integrator  " + str(int(par.time_integrator))' in setup
+    assert 'f.write("tmax  " + repr(float(par.tmax))' in setup
+
+    users = [str(p.relative_to(ROOT)) for p in sorted((ROOT / "compset").rglob("*"))
+             if p.is_file() and p.suffix in (".py", ".txt", ".md", "")
+             and "time_integrator" in p.read_text(errors="replace")]
+    assert not users, f"a compset sets par.time_integrator (the default must stay the only value in use): {users}"
+
+    main = strip_fortran_comments(read("src/eqquasi.f90"))
+    guard = main.split("if (time_integrator == 2 .and. (")[1].split("call MPI_ABORT(MPI_COMM_WORLD, 511, IERR)")[0]
+    for cond in ("sol_op /= 4", "(bp /= 5 .and. bp /= 7)", "(friclaw /= 3 .and. friclaw /= 4)",
+                 "fric_pc_L > 0.0d0", "icstart /= 1", "xi_gamma > 0.0d0"):
+        assert cond in guard, f"par.time_integrator = 2 no longer refuses {cond}"
+    loop = strip_fortran_comments(read("src/solveTimeLoopPETScDD.f90"))
+    assert loop.count("if (time_integrator == 2) then") == 2, \
+        "the RK45 branch must enter the time loop at exactly two places (the step and its record)"
+    for other in ("src/solveTimeLoopMUMPS.f90", "src/solveTimeLoopPETSc.f90", "src/faulting.f90", "src/fric.f90"):
+        assert "time_integrator" not in read(other), f"{other} must not depend on par.time_integrator"
+
+
+def test_rk45_tolerances_are_parameters_with_no_compiled_default():
+    """par.rk_rtol, par.rk_atol_slip, par.rk_atol_state and par.rk_safety exist in
+    defaultParameters.py, are written by case.setup for par.time_integrator = 2
+    (which refuses par.xi_gamma > 0 there), and are read by read_input.f90, which
+    stops (510) when value 2 lacks one: the Fortran module holds no usable
+    tolerance (-1 = not set). The time loop stops when par.nstep runs out before
+    par.tmax (513) and when more than 30 % of the attempted steps are rejected."""
+    keys = ("rk_rtol", "rk_atol_slip", "rk_atol_state", "rk_safety")
+    py = read("scripts/defaultParameters.py")
+    for key in keys:
+        m = re.search(rf"^\s*{key}\s*=\s*([0-9.eE+-]+)\s*#", py, re.M)
+        assert m and float(m.group(1)) > 0.0, f"defaultParameters.py has no positive default for par.{key}"
+    setup = strip_python_comments(read("scripts/case.setup"))
+    assert 'for key in ("rk_rtol", "rk_atol_slip", "rk_atol_state", "rk_safety"):' in setup
+    assert "does not apply par.xi_gamma" in setup
+    gv = strip_fortran_comments(read("src/globalvar.f90"))
+    assert "rk_rtol = -1.0d0, rk_atol_slip = -1.0d0, rk_atol_state = -1.0d0, rk_safety = -1.0d0" in gv, \
+        "the Fortran module must not hold a usable RK45 tolerance"
+    loop = strip_fortran_comments(read("src/solveTimeLoopPETScDD.f90"))
+    for old in ("RK45_RTOL", "RK45_ATOL_SLIP", "RK45_ATOL_STATE", "RK45_SAFETY"):
+        assert old not in gv and old not in loop, f"the compiled-in constant {old} is back"
+    ri = strip_fortran_comments(read("src/read_input.f90"))
+    assert "(/ 'rk_rtol      ', 'rk_atol_slip ', 'rk_atol_state', 'rk_safety    ' /)" in ri
+    need = ri.split("if (time_integrator == 2 .and. (minval(rkVal) <= 0.0d0 .or. rk_safety > 1.0d0)) then")
+    assert len(need) == 2 and "stop 510" in need[1][:500], \
+        "read_input.f90 no longer stops when par.time_integrator = 2 lacks an rk_* line"
+    assert "if (time_integrator == 2 .and. tmax > 0.0d0 .and. stoptag /= 1) then" in loop
+    assert "call MPI_ABORT(MPI_COMM_WORLD, 513, IERR)" in loop
+    codes = [int(c) for f in ("src/solveTimeLoopPETScDD.f90", "src/eqquasi.f90", "src/faulting.f90")
+             for c in re.findall(r"MPI_ABORT\(MPI_COMM_WORLD, (\d+), IERR\)", read(f), re.I)]
+    assert codes and all(c % 256 for c in codes), \
+        "an MPI_ABORT code that is a multiple of 256 exits with status 0: run.sh would report success"
+    assert "if (rkAcc + rkRej >= 50 .and. dble(rkRej) > 0.3d0*dble(rkAcc + rkRej)) then" in loop
+    chk = strip_fortran_comments(read("src/faulting.f90")).split("subroutine check_effective_normal")[1]
+    assert "if (rkTrialFlag >= 1) then" in chk and "stop 508" in chk

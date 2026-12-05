@@ -193,6 +193,7 @@ do ift = 1, ntotft
                 ! solve a vanishing normal stress; it returns NaN and then silently
                 ! corrupts every subsequent station, profile and global.dat row.
                 call check_effective_normal(tnrm0, i, ift, isn)
+                if (rkTrialFlag == 2 .and. tnrm0 >= 0.0d0) tnrm0 = init_norm ! RK45 trial stage, to be rejected: keep the nodal solve finite
 
                 ! fric(FR_ABS_KU,i,ift) is abs(KU)
                 fric(FR_ABS_KU,i,ift)= sqrt((mslav * fvd(5,2,1) - mmast * fvd(5,1,1))**2 + (mslav * fvd(6,2,1) - mmast * fvd(6,1,1))**2) / (mmast + mslav) 
@@ -419,6 +420,7 @@ do ift = 1, ntotft
                 tnrm = init_norm ! -25.0d6 for bp5. No change for creeping region.
                 tnrm0 = tnrm + fric(FR_PORE_DP,i,ift)
                 call check_effective_normal(tnrm0, i, ift, isn)
+                if (rkTrialFlag == 2 .and. tnrm0 >= 0.0d0) tnrm0 = init_norm ! RK45 trial stage, to be rejected: keep the nodal solve finite
                 ! shear stress tstk0 at steady state.
                 ! NOTE: outside the frictional region this is the steady-state
                 ! stress for load_slip_rate, NOT the traction the elastic solve
@@ -658,6 +660,13 @@ subroutine check_effective_normal(tnrm0, i, ift, isn)
     integer (kind = 4), intent(in) :: i, ift, isn
 
     if (tnrm0 < 0.0d0) return
+    ! An RK45 trial stage (rkStep, solveTimeLoopPETScDD.f90): a smaller step may
+    ! avoid it, so it is flagged and the attempt rejected. An accepted state, the
+    ! initial state and every other integrator leave the flag at 0 and stop here.
+    if (rkTrialFlag >= 1) then
+        rkTrialFlag = 2
+        return
+    endif
 
     write(*,*) '===================================================================='
     write(*,*) '= EFFECTIVE NORMAL STRESS IS NO LONGER COMPRESSIVE                 ='

@@ -104,6 +104,29 @@ def create_model_input_file():
                              f"par.solver = {par.solver}")
         if ckpe > 0:
             f.write("checkpoint_every  " + str(ckpe) + "\n")
+        # Time integrator and final time: two keyword lines after xi_gamma and
+        # before faultgeom (read_input.f90 reads them the same way). The solver
+        # refuses unsupported combinations itself (codes 510, 511); here only
+        # values that cannot be written as a number are refused.
+        if par.time_integrator not in (1, 2):
+            raise SystemExit(f"case.setup: par.time_integrator must be 1 (existing loop) or 2 (RK45), got {par.time_integrator!r}")
+        if not (math.isfinite(float(par.tmax)) and float(par.tmax) >= 0.0):
+            raise SystemExit(f"case.setup: par.tmax must be finite and >= 0 (0 = off), got {par.tmax!r}")
+        f.write("time_integrator  " + str(int(par.time_integrator)) + "\n")
+        f.write("tmax  " + repr(float(par.tmax)) + "\n")
+        # RK45 tolerances and safety factor: four keyword lines after tmax,
+        # written only for time_integrator = 2. read_input.f90 requires them
+        # then: the solver holds no tolerance of its own (rule 2).
+        if par.time_integrator == 2:
+            if float(par.xi_gamma) > 0.0:
+                raise SystemExit("case.setup: par.time_integrator = 2 (RK45) does not apply par.xi_gamma; "
+                                 f"set par.xi_gamma = 0, got {par.xi_gamma!r}")
+            for key in ("rk_rtol", "rk_atol_slip", "rk_atol_state", "rk_safety"):
+                val = float(getattr(par, key))
+                if not (math.isfinite(val) and val > 0.0) or (key == "rk_safety" and val > 1.0):
+                    raise SystemExit(f"case.setup: par.{key} must be finite and > 0"
+                                     + (" and <= 1" if key == "rk_safety" else "") + f", got {val!r}")
+                f.write(key + "  " + repr(val) + "\n")
         # Optional per-fault geometry, one line per fault: xlo xhi ycoor zlo zhi (m).
         # read_input.f90 reads this block with iostat, so omitting it (the
         # attribute defaults to None) keeps every existing compset's

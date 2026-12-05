@@ -112,6 +112,21 @@ CASES = [
 
 RUN_TIMEOUT_S = 7200
 
+# Fast-tier row for par.time_integrator = 2 (adaptive RK45), run beside value 1
+# to one final time by test_benchmarks.py: compset, in-place overrides, appended
+# parameter lines. dx = 4000 m is twice the compset's cell, so the operator
+# build takes seconds; 2 ranks. It has no reference directory: the two
+# integrators are compared with each other, and value 2 is not in any gold set.
+RK45_TMAX = 5.0   # s, inside the first rupture of test.bp5.qdc.2000
+RK45_ROW = ("test.bp5.qdc.2000", {"dx": 4000.0},
+            f"par.solver = 4\npar.HPC_ncpu = 2\npar.nstep = 2000\npar.tmax = {RK45_TMAX!r}\n")
+# Agreement of value 2 with value 1 at RK45_TMAX; different schemes, not parity.
+# Measured 2026-12-05 (150 steps of value 1): |log10| of the peak slip rate ratio
+# 0.0071; largest difference of the along-strike slip over its largest value
+# 0.039; the same for the state variable 0.010. Value 2 at rk_rtol 1e-4 to 1e-9
+# agrees with itself to 1.3e-5 or better, so these are value 1's own error.
+RK45_TOL = {"log10_peak_slip_rate": 0.02, "slip": 0.06, "state": 0.02}
+
 
 def case_id(c):
     name, _, over, ref, tier = c

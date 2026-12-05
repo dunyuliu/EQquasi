@@ -7,7 +7,7 @@ MODULE globalvar
     ! benchmark output header and into runInfo.json, so it is the provenance
     ! for any published comparison -- it must match a tag that exists.
     ! bp8 is unreleased: the -dev suffix says so truthfully in submission files.
-    character (len = *), parameter :: EQQUASI_VERSION = '1.25.0'
+    character (len = *), parameter :: EQQUASI_VERSION = '1.26.1'
 
     ! Steps accumulated in cons since it was last zeroed (ddS2tApply far-field
     ! proportionality tolerance scales with it: round-off grows like n*eps).
@@ -186,6 +186,28 @@ MODULE globalvar
     real (kind=dp) :: fluid_WI        ! Peaceman well index, m^3/(Pa s).
     real (kind=dp) :: fluid_pwell = 0.0d0 ! well pressure, Pa.
     real (kind=dp) :: dtmax = 0.0d0   ! cap on the adaptive time step, s. 0 means no cap.
+    ! par.time_integrator: 1 = the existing two-pass loop (default); 2 = adaptive
+    ! Dormand-Prince RK5(4) (par.solver = 4, bp 5 and 7 only; rkStep in
+    ! solveTimeLoopPETScDD.f90). par.tmax: stop at this simulated time, s; 0 = off.
+    integer (kind=4) :: time_integrator = 1
+    real (kind=dp) :: tmax = 0.0d0
+    ! RK45 tolerances and controller constants: user parameters, no compiled value.
+    ! The defaults live in scripts/defaultParameters.py only (rk_rtol 1e-7,
+    ! rk_atol_slip 1e-10, rk_atol_state 1e-7, rk_safety 0.8), calibrated on a
+    ! spring-slider cycle and on test.bp5.qdc.2000 (see the comments there).
+    ! Error norm: max over owned fault pairs and components
+    ! of |err| / (atol + rk_rtol*max(|y_n|,|y_n+1|)), atol by class.
+    ! par.rk_rtol, par.rk_atol_slip (m, split-node displacement), par.rk_atol_state
+    ! (ln(V0*theta/Dc) for the aging law, psi for the slip law), par.rk_safety: read
+    ! from model.txt when time_integrator = 2. -1 = not set: there is no compiled
+    ! default, read_input.f90 stops (510) when a line is missing (rule 2).
+    real (kind=dp) :: rk_rtol = -1.0d0, rk_atol_slip = -1.0d0, rk_atol_state = -1.0d0, rk_safety = -1.0d0
+    ! Limits of the step-size change per attempt (Hairer, Norsett & Wanner 1993, II.4).
+    real (kind=dp), parameter :: RK45_FAC_MIN = 0.2d0, RK45_FAC_MAX = 5.0d0
+    ! 0: a non-compressive effective normal stress stops the run (508), as always.
+    ! 1: an RK45 trial stage is being evaluated; check_effective_normal sets 2
+    ! instead of stopping, and rkStep rejects the attempt and shrinks the step.
+    integer (kind=4) :: rkTrialFlag = 0
     ! Optional heterogeneous shear modulus, read from input/mat_het.txt when
     ! that file exists (scripts/case.setup writes it iff par.mat_het is set).
     ! Inside the box |x| <= mat_het_box(1), |y| <= mat_het_box(2),

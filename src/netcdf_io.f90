@@ -164,7 +164,7 @@ subroutine ckp_adv(ncid, mode, nm, v)
     endif
 end subroutine ckp_adv
 
-! The constants of the run (model.txt, fric.txt, mat_het.txt) as read into
+! The constants of the run (model.txt, mat_het.txt and the on-fault input) as read into
 ! memory: stored in the checkpoint and compared on resume, so a checkpoint
 ! written under other friction or material constants is refused. Only the
 ! fric_* entries the friction law reads are walked (the rest are never set).

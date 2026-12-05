@@ -1931,6 +1931,7 @@ contains
         if (.not. rkReady) then
             call rkRhs(t0, 0.0d0, rkY, rkK(:,:,1), .false.)
             rkReady = .true.
+            ! The 1e-6 s fallbacks and the 100*h0 cap below are step heuristics, not tolerances: they only seed rkH, the error test decides.
             ! First step: the starting-step algorithm of Hairer, Norsett & Wanner
             ! (1993, II.4), in the norm of the error test. h0 = 0.01*|y0|/|f0|
             ! (1e-6 s when either is below 1e-5); one explicit Euler step of h0 and
@@ -2102,6 +2103,10 @@ contains
         rkK(:,:,1) = rkK(:,:,7)
         time = t0 + h
         if (clip) stoptag = 1
+        ! One far-field accumulation into cons per accepted step, as in the existing
+        ! loop: the round-off bound of ddS2tApply scales with this count. The stage
+        ! values (rkRhs: cons + W*dtfar into constmp) are not accumulated.
+        s2t_far_nacc = s2t_far_nacc + 1
         do nn = 1, numnp
             if (id(1,nn) > 0) cycle
             if (s2tPair(nn)) cycle

@@ -7,7 +7,7 @@ MODULE globalvar
     ! benchmark output header and into runInfo.json, so it is the provenance
     ! for any published comparison -- it must match a tag that exists.
     ! bp8 is unreleased: the -dev suffix says so truthfully in submission files.
-    character (len = *), parameter :: EQQUASI_VERSION = '1.26.0'
+    character (len = *), parameter :: EQQUASI_VERSION = '1.26.1'
 
     ! Steps accumulated in cons since it was last zeroed (ddS2tApply far-field
     ! proportionality tolerance scales with it: round-off grows like n*eps).
@@ -191,9 +191,11 @@ MODULE globalvar
     ! solveTimeLoopPETScDD.f90). par.tmax: stop at this simulated time, s; 0 = off.
     integer (kind=4) :: time_integrator = 1
     real (kind=dp) :: tmax = 0.0d0
-    ! RK45 tolerances and controller constants. PLACEHOLDERS: not calibrated, not
-    ! user parameters (owner decision 2026-11-24, question 5) until a spring-slider
-    ! and a bp5 cycle fix them. Error norm: max over owned fault pairs and components
+    ! RK45 tolerances and controller constants: user parameters, no compiled value.
+    ! The defaults live in scripts/defaultParameters.py only (rk_rtol 1e-7,
+    ! rk_atol_slip 1e-10, rk_atol_state 1e-7, rk_safety 0.8), calibrated on a
+    ! spring-slider cycle and on test.bp5.qdc.2000 (see the comments there).
+    ! Error norm: max over owned fault pairs and components
     ! of |err| / (atol + rk_rtol*max(|y_n|,|y_n+1|)), atol by class.
     ! par.rk_rtol, par.rk_atol_slip (m, split-node displacement), par.rk_atol_state
     ! (ln(V0*theta/Dc) for the aging law, psi for the slip law), par.rk_safety: read

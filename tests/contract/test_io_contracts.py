@@ -245,6 +245,13 @@ def test_time_integrator_one_is_the_default_and_the_only_value_a_compset_uses():
     loop = strip_fortran_comments(read("src/solveTimeLoopPETScDD.f90"))
     assert loop.count("if (time_integrator == 2) then") == 2, \
         "the RK45 branch must enter the time loop at exactly two places (the step and its record)"
+    # Both integrators count their far-field accumulations into cons: the round-off
+    # bound of ddS2tApply (4*eps*s2t_far_nacc, floor 1e-12) scales with the count.
+    assert loop.count("s2t_far_nacc = s2t_far_nacc + 1") == 2, \
+        "the existing loop and rkStep must each count one far-field accumulation per step"
+    step = loop.split("subroutine rkStep")[1].split("end subroutine rkStep")[0]
+    assert "s2t_far_nacc = s2t_far_nacc + 1" in step.split("rkAcc = rkAcc + 1")[1], \
+        "rkStep must count the accumulation of an accepted step only"
     for other in ("src/solveTimeLoopMUMPS.f90", "src/solveTimeLoopPETSc.f90", "src/faulting.f90", "src/fric.f90"):
         assert "time_integrator" not in read(other), f"{other} must not depend on par.time_integrator"
 

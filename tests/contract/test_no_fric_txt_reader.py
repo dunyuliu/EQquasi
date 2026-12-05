@@ -13,6 +13,13 @@ def fortran_sources():
     return sorted((ROOT / "src").glob("*.f90"))
 
 
+def test_guards_see_the_sources_and_compsets():
+    srcs = [p.name for p in fortran_sources()]
+    assert srcs and "read_input.f90" in srcs, f"src glob found {srcs}"
+    sets = [d.name for d in compset_dirs()]
+    assert sets and "test.bp5.qdc.2000" in sets, f"compset_dirs found {sets}"
+
+
 def test_no_readfric_in_src():
     offenders = [p.name for p in fortran_sources()
                  if re.search(r"readfric", strip_fortran_comments(p.read_text()), re.I)]

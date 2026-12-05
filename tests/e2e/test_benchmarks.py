@@ -2027,7 +2027,11 @@ def test_rk45_integrator_runs_to_tmax_beside_the_existing_loop():
          f"|log10 ratio| {d:.4f} > {C.RK45_TOL['log10_peak_slip_rate']}")
     assert dslip <= C.RK45_TOL["slip"], f"along-strike slip differs by {dslip:.4f} of its largest value"
     assert dstate <= C.RK45_TOL["state"], f"state variable differs by {dstate:.4f} of its largest value"
-    assert [n > 0 for n in ntr["ti1"]] == [n > 0 for n in ntr["ti2"]], \
+    # Measured (v1.26.1 and v1.26.2 gate runs): ti1 [496, 0] and ti2 [496, 0], i.e. the
+    # same count at rupture start and none at rupture end in this short run. Equal
+    # counts is the claim; the start count must be nonzero so 0 == 0 cannot pass.
+    assert ntr["ti1"][0] > 0, f"value 1 recorded no rupture-start traction: {ntr['ti1']}"
+    assert ntr["ti1"] == ntr["ti2"], \
         f"traction at rupture start/end recorded at {ntr['ti1']} nodes by value 1 and {ntr['ti2']} by value 2"
 
 

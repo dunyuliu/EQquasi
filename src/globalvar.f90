@@ -7,7 +7,7 @@ MODULE globalvar
     ! benchmark output header and into runInfo.json, so it is the provenance
     ! for any published comparison -- it must match a tag that exists.
     ! bp8 is unreleased: the -dev suffix says so truthfully in submission files.
-    character (len = *), parameter :: EQQUASI_VERSION = '1.26.3'
+    character (len = *), parameter :: EQQUASI_VERSION = '1.26.4'
 
     ! Steps accumulated in cons since it was last zeroed (ddS2tApply far-field
     ! proportionality tolerance scales with it: round-off grows like n*eps).
@@ -155,8 +155,6 @@ MODULE globalvar
     ! were not (2026-08-15).
     integer (kind=4) :: C_normal_stress_caps = 0
     logical :: capsActive = .false.
-    ! parameters for friction laws.
-    real (kind=dp) :: fric_sw_fs,       fric_sw_fd,      fric_sw_D0
     
     ! parameters for along-fault pore fluid diffusion in bp8 (SEAS BP8, fluid injection in 3D).
     integer (kind=4) :: fluid_src = 0 ! 0: off, default; 1: Gaussian source (GS); 2: Peaceman well (PW).

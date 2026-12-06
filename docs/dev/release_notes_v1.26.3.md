@@ -25,9 +25,9 @@ no performance claim. #334 measured none; the only timing in the range is board 
 
 ## Audit
 
-Code audit of `v1.26.2..20c51b4`, independent auditor, 2026-12-06: 0 blocker, 0 major, 3 minor, left OPEN by an earlier delegated decision (below). The report text is not reproduced here; its counts and minors are as recorded on the board (`PATHWAY_FORWARD.md`, conductor 54 hand-off).
+Code audit of `v1.26.2..a834ae4` (the whole tag range), independent auditor, 2026-12-06: verdict PASS to tag, 0 blocker, 0 major, 2 minor (carried over, open below). Findings: the 22 variables removed in #334 are assigned nowhere (only commented-out lines in `src/meshgen.f90:304-325` mention them) and every `src/` file declares `implicit none`; the e2e diff adds code and changes no existing assert (no loosened tolerance, no skip, no stub comparison); the 8 data sets each carry README, params.txt and comparison.csv, no symlinks, no absolute paths; `tests/contract/test_xigamma_sets.py` 9 of 9 passed on an extracted copy; the step-over caveat is stated correctly in its README. An earlier audit of `v1.26.2..20c51b4` had returned 0 blocker, 0 major, 3 minor (conductor 54 hand-off on the board); this one re-verified them against a834ae4. The auditor did not build or run e2e; the gate evidence is above.
 
-Not covered by that audit: `20c51b4..a834ae4`, which is docs, board, the 8th data set and one line in `tests/contract/test_xigamma_sets.py` (`git diff --stat 20c51b4 a834ae4 -- src scripts tests compset` shows only that file, 1 insertion). No audit of that tail was run; the release rules require a report covering the tag range or the owner's written waiver, which the owner must supply or accept before the tag.
+The tail `20c51b4..a834ae4` is covered by that audit (docs, board, the 8th data set, one line in `tests/contract/test_xigamma_sets.py`).
 
 ## Audit findings and fixes
 

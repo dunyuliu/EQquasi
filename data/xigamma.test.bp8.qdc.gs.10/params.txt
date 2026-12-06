@@ -1,0 +1,11 @@
+[ctrl]
+par.HPC_ncpu = 1
+par.xi = 0.2
+par.nstep = 8000
+par.nt_out = 8000
+[node]
+par.HPC_ncpu = 1
+par.nstep = 8000
+par.nt_out = 8000
+par.xi = 0.1
+par.xi_gamma = 0.7853981633974483

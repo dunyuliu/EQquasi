@@ -1,0 +1,3 @@
+label,mode,steps,sim_time_s,loop_s,s_per_step,peak_station_slip_rate_ms,onset_vcross_1e-3_s,exit_reason,version,final_max_slip_rate_ms
+bp7,ctrl,101,0.210417,107.8,1.0678,1.23226e-08,,nstep_reached,1.26.2,2.82755e-08
+bp7,node,101,0.210417,96.5,0.9553,1.23226e-08,,nstep_reached,1.26.2,2.82755e-08

@@ -1,0 +1,3 @@
+label,mode,steps,sim_time_s,loop_s,s_per_step,peak_station_slip_rate_ms,onset_vcross_1e-3_s,exit_reason,version,final_max_slip_rate_ms
+gs10,ctrl,5301,2.59216e+06,713.9,0.1347,2.65665e-07,,stoptag,1.26.2,3.29743e-08
+gs10,node,5927,2.59224e+06,750.7,0.1267,2.65508e-07,,stoptag,1.26.2,3.21587e-08

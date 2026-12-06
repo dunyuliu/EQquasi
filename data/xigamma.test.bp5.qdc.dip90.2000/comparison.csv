@@ -1,0 +1,3 @@
+label,mode,steps,sim_time_s,loop_s,s_per_step,peak_station_slip_rate_ms,onset_vcross_1e-3_s,exit_reason,version,final_max_slip_rate_ms
+dip90,ctrl,101,3.39833,108.4,1.0732,1.23126e-09,,nstep_reached,1.26.2,0.0697799
+dip90,node,101,10.8667,103.9,1.0288,2.94723e-09,,nstep_reached,1.26.2,0.262203

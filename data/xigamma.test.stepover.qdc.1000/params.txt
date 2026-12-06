@@ -1,0 +1,6 @@
+[ctrl]
+par.HPC_ncpu = 1
+[node]
+par.HPC_ncpu = 1
+par.xi = 0.1
+par.xi_gamma = 0.7853981633974483

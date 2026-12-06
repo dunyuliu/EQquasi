@@ -1,0 +1,3 @@
+label,mode,steps,sim_time_s,loop_s,s_per_step,peak_station_slip_rate_ms,onset_vcross_1e-3_s,exit_reason,version,final_max_slip_rate_ms
+bp1002,ctrl,3821,101730,3027.9,0.7924,0.614028,22.6983,stoptag,1.26.2,4.0358e-06
+bp1002,node,1064,104744,843.1,0.7924,0.614033,24.0667,stoptag,1.26.2,3.91365e-06

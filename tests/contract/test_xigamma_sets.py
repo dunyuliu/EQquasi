@@ -29,6 +29,7 @@ SETS = [
     "test.bp8.qdc.gs.10",
     "test.stepover.qdc.con.1000",
     "bp1002.qdc.2500",
+    "bp5.qdc.kink.2000",
 ]
 
 HEADER = ["label", "mode", "steps", "sim_time_s", "loop_s", "s_per_step",

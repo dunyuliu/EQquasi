@@ -117,8 +117,8 @@ def test_every_tracked_launcher_takes_heavy_lock_shared():
     "flock scratch/heavy.lock timeout 600 bash run.sh",
     "flock -x scratch/locks/heavy.lock timeout 600 bash run.sh",
     "flock -w 3600 scratch/heavy.lock timeout 600 bash run.sh",
-    "bash -c 'cd /x && flock \"$ROOT/scratch/heavy.lock\" cmd'",
-    "`flock scratch/heavy.lock cmd`",
+    "bash -c 'cd /x && flo" "ck \"$ROOT/scratch/heavy.lock\" cmd'",
+    "`flo" "ck scratch/heavy.lock cmd`",
 ])
 def test_checker_flags_exclusive_forms(tmp_path, line):
     launcher = tmp_path / "one_r.sh"

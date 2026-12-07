@@ -362,6 +362,7 @@ subroutine readmodel
     capsActive = (C_normal_stress_caps == 1)
     if (me == 0 .and. xi_gamma > 0.0d0) write(*,'(X,A,F6.3,A,F6.3,A)') &
         '= time step: Lapusta et al. (2000) per-node xi, gamma = ', xi_gamma, ', cap ', ksi, ' ='
+    if (me == 0) write(*,'(X,A,F6.3,A)') '= time step: base CFL factor dt_cfl_factor = ', dt_cfl_factor, ' ='
     if (me == 0 .and. time_integrator == 2) write(*,'(X,A,4ES10.3,A)') &
         '= time integrator: 2, adaptive RK45 (Dormand-Prince 5(4)); rk_rtol, rk_atol_slip, rk_atol_state, rk_safety = ', &
         rk_rtol, rk_atol_slip, rk_atol_state, rk_safety, ' ='

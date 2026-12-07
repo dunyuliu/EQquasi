@@ -31,8 +31,9 @@ def test_fortran_default_is_half_and_dt_uses_it():
     ri = re.sub(r"!.*", "", read("src/read_input.f90"))
     assert "dt = min(dt_cfl_factor*dx/vpmax, dt_cfl_factor*400.0d0/vpmax)" in ri
     assert "0.5d0*dx/vpmax" not in ri
-    # the factor is used for dt only in read_input.f90
-    others = [p for p in (ROOT / "src").glob("*.f90") if p.name not in ("read_input.f90", "globalvar.f90")]
+    # the factor is used for dt only in read_input.f90 (library_output.f90 only records it in runInfo.json)
+    others = [p for p in (ROOT / "src").glob("*.f90")
+              if p.name not in ("read_input.f90", "globalvar.f90", "library_output.f90")]
     assert not [p.name for p in others if "dt_cfl_factor" in p.read_text()]
 
 

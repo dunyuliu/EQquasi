@@ -698,6 +698,7 @@ subroutine output_run_metadata(solverTime, factorTime, kspTypeName, &
         write(9302,'(A,E15.7,A)') '  "ksp_iterations_mean": ', kspItsMean, ','
         write(9302,'(A,I0,A)') '  "ksp_iterations_max": ', kspItsMax, ','
         write(9302,'(A,I0,A)') '  "friclaw": ', friclaw, ','
+        write(9302,'(A,E15.7,A)') '  "dt_cfl_factor": ', dt_cfl_factor, ','
         write(9302,'(A,I0)')   '  "fluid_source_model": ', fluid_src
         write(9302,'(A)') '}'
     close(9302)

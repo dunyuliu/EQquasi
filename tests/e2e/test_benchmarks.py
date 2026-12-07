@@ -579,10 +579,11 @@ def test_dt_cfl_factor_halves_base_step():
                            text=True, timeout=900)
         assert r.returncode == 0, f"{name}: run.sh exit {r.returncode}\n{r.stdout[-3000:]}"
         t = np.loadtxt(os.path.join(workdir, "result", "cycle0", "global.dat"), usecols=(0,))
-        return np.diff(t).min()
+        info = json.load(open(os.path.join(workdir, "result", "cycle0", "runInfo.json")))
+        return np.diff(t).min(), info["dt_cfl_factor"]
 
-    base = run("default", "")
-    half = run("quarter", "par.dt_cfl_factor = 0.25\n")
+    (base, f_base), (half, f_half) = run("default", ""), run("quarter", "par.dt_cfl_factor = 0.25\n")
+    assert f_base == 0.5 and f_half == 0.25, f"runInfo dt_cfl_factor {f_base!r}, {f_half!r}"
     assert abs(half / base - 0.5) < 1e-6, f"base step {base!r} -> {half!r}, ratio {half / base:.6f}"
 
 

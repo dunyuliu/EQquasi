@@ -29,6 +29,7 @@ mkdir -p "$OUT/home" || die "cannot create $OUT"
 OUT=$(cd "$OUT" && pwd) || die "cannot resolve $OUT"
 W=$OUT/clone
 STATUS=$OUT/status.txt
+export STATUS
 # The e2e stage runs `run` inside `flock ... bash -c`: that child sees only exported variables.
 export OUT W CONDA_BASE
 echo "start $(date +%T) load $(cut -d' ' -f1-3 /proc/loadavg) machine=$MACHINE url=$URL" > "$STATUS"
@@ -58,7 +59,9 @@ run() {
 
 run 'bash install.eqquasi.sh -m "$MACHINE"' > "$OUT/build.log" 2>&1; record build $?
 run 'python3 -m pytest -q -rs -m "not e2e" tests' > "$OUT/fast.log" 2>&1; record fast $?
-flock "$GATE_LOCK" bash -c "$(declare -f run); run 'python3 -m pytest -q -rs -m e2e tests'" > "$OUT/e2e_full.log" 2>&1; record e2e_full $?
+# parked/running lines tell a gate queued behind the heavy lock from one that is running.
+echo "e2e_full parked $(date +%T)" >> "$STATUS"
+flock "$GATE_LOCK" bash -c 'echo "e2e_full running $(date +%T)" >> "$STATUS" && '"$(declare -f run); run 'python3 -m pytest -q -rs -m e2e tests'" > "$OUT/e2e_full.log" 2>&1; record e2e_full $?
 
 if [ -n "$FAILED" ]; then
   echo "done FAILED:$FAILED" >> "$STATUS"

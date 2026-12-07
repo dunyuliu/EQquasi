@@ -53,7 +53,9 @@ Edit `user_defined_params.py`. Every setting is an attribute of `par`; see
   two, and then one exponential update of the state at the corrected slip
   rate. The step size is `xi*Dc/Vmax` (per node when `xi_gamma > 0`), rounded
   down to a whole number of base steps `dt`, never below `dt`, and capped by
-  `dtmax`.
+  `dtmax`. The base step is `dt = min(f*dx/vpmax, f*400/vpmax)` with `f = dt_cfl_factor`
+  (default 0.5, allowed range (0, 0.5]); a smaller `f` halves the rupture-step quantisation
+  error per halving, at proportionally more steps.
 * `2` is an adaptive Runge-Kutta integrator, the Dormand-Prince 5(4) pair
   (Dormand and Prince, 1980), experimental. Its unknowns are the fault
   displacement and the state (ln(V0*theta/Dc) for `friclaw = 3`, psi for

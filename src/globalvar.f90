@@ -7,7 +7,7 @@ MODULE globalvar
     ! benchmark output header and into runInfo.json, so it is the provenance
     ! for any published comparison -- it must match a tag that exists.
     ! bp8 is unreleased: the -dev suffix says so truthfully in submission files.
-    character (len = *), parameter :: EQQUASI_VERSION = '1.26.4'
+    character (len = *), parameter :: EQQUASI_VERSION = '1.26.5'
 
     ! Steps accumulated in cons since it was last zeroed (ddS2tApply far-field
     ! proportionality tolerance scales with it: round-off grows like n*eps).
@@ -130,6 +130,8 @@ MODULE globalvar
     ! constant gamma in the single-cell stiffness k = gamma*mu/dx; ksi becomes
     ! the cap on the per-node factor. See lapusta_xi in fric.f90.
     real (kind=dp) :: xi_gamma = 0.0d0
+    ! Base time-step CFL factor (dt = min(f*dx/vpmax, f*400/vpmax)); 0.5 = the shipped value.
+    real (kind=dp) :: dt_cfl_factor = 0.5d0
     real (kind=dp) :: ratxz = 1.0d0 ! x/z cell growth ratio outside the fault box (1.21; 1 = uniform, the old behaviour).
     ! Currently only along y direction outside of dis4uniF and dis4uniB.
     real (kind=dp) :: dymax, dxtmp

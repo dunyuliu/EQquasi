@@ -127,6 +127,17 @@ def create_model_input_file():
                     raise SystemExit(f"case.setup: par.{key} must be finite and > 0"
                                      + (" and <= 1" if key == "rk_safety" else "") + f", got {val!r}")
                 f.write(key + "  " + repr(val) + "\n")
+        # Base time-step CFL factor: keyword line after the rk_* lines, written
+        # only when it differs from 0.5 so an existing model.txt is byte-identical.
+        # Refused (no fallback): not finite, <= 0, > 0.5, or with time_integrator = 2.
+        dcf = float(par.dt_cfl_factor)
+        if not (math.isfinite(dcf) and 0.0 < dcf <= 0.5):
+            raise SystemExit(f"case.setup: par.dt_cfl_factor must be finite and in (0, 0.5], got {par.dt_cfl_factor!r}")
+        if dcf != 0.5:
+            if par.time_integrator == 2:
+                raise SystemExit("case.setup: par.time_integrator = 2 (RK45) does not apply par.dt_cfl_factor; "
+                                 f"set it to 0.5, got {par.dt_cfl_factor!r}")
+            f.write("dt_cfl_factor  " + repr(dcf) + "\n")
         # Optional per-fault geometry, one line per fault: xlo xhi ycoor zlo zhi (m).
         # read_input.f90 reads this block with iostat, so omitting it (the
         # attribute defaults to None) keeps every existing compset's

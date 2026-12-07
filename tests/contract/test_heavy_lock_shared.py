@@ -28,7 +28,7 @@ GATE = "tests/release_gate.sh"  # the one exclusive holder by design
 # Gate-only allowlist: the gate script, and the append-only board record that
 # quotes a past gate-arm launcher (a gate is the sanctioned exclusive holder).
 # Found on the first run: docs/dev/board_history.md line 981 says
-# `flock .../heavy.lock` for the c21 gate arms; it is history, not edited here.
+# the exclusive form on the lock for the c21 gate arms; it is history, not edited here.
 ALLOWLIST = {GATE, "docs/dev/board_history.md"}
 LONG_OPTS_WITH_ARG = {"--timeout", "--conflict-exit-code"}
 INVOCATION = re.compile(r"(?:^|[\s`;&|(])flock\s+(?P<rest>[^`;&|)\n]*)")

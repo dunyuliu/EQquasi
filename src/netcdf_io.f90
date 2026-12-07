@@ -167,7 +167,7 @@ end subroutine ckp_adv
 ! The constants of the run (model.txt, mat_het.txt and the on-fault input) as read into
 ! memory: stored in the checkpoint and compared on resume, so a checkpoint
 ! written under other friction or material constants is refused. Only the
-! fric_* entries that are set are walked: fric_pc_L and, for friclaw 1, fric_sw_*.
+! fric_* entry that is set is walked: fric_pc_L.
 subroutine ckp_consts(ncid, mode)
     integer, intent(in) :: ncid, mode
     call ckp_ai(ncid, mode, 'eqquasi_mode', (/ eqquasi_mode /))
@@ -194,11 +194,6 @@ subroutine ckp_consts(ncid, mode)
         call ckp_ad(ncid, mode, 'mat_het_lz', mat_het_lz)
         call ckp_ad(ncid, mode, 'mat_het_z0', mat_het_z0)
         call ckp_adv(ncid, mode, 'mat_het_box', mat_het_box)
-    endif
-    if (friclaw == 1) then
-        call ckp_ad(ncid, mode, 'fric_sw_fs', fric_sw_fs)
-        call ckp_ad(ncid, mode, 'fric_sw_fd', fric_sw_fd)
-        call ckp_ad(ncid, mode, 'fric_sw_D0', fric_sw_D0)
     endif
 end subroutine ckp_consts
 

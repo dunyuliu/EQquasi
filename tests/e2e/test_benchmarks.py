@@ -1879,9 +1879,11 @@ def test_checkpoint_omits_never_set_fric_constants(ckp_stub):
 
 
 @pytest.mark.e2e_fast
-def test_checkpoint_with_old_fric_constants_still_resumes(ckp_stub):
-    """A checkpoint written before 1.26.3 carries the 22 dropped attributes;
-    the resume ignores them (ckp_ad read mode fetches only the names it walks)."""
+def test_checkpoint_ignores_extra_attributes_on_resume(ckp_stub):
+    """A current-version checkpoint that also carries the 22 attributes dropped
+    in 1.26.3 resumes: ckp_ad read mode fetches only the names it walks. This
+    does NOT show that a pre-1.26.3 checkpoint resumes: the version check
+    (src/netcdf_io.f90) refuses any checkpoint written by another version."""
     import netCDF4
     import numpy as np
     workdir = _ckp_copy(ckp_stub, "oldfric")

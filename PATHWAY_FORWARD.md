@@ -750,6 +750,26 @@ build, run and traps are in `CLAUDE.md`.
    6 step 3) still waits for the owner's word. The run continues with
    no end date, self-paced, proposing and developing its own next work
    under the 2026-11-25 and 2026-12-02 paragraphs, limits unchanged.
+   Owner, 2026-12-07 11:00 CST, on the base step of the existing time loop (row
+   19), asked: "1. A) Add an option for the base-step factor, keep
+   today's value as the default, and measure the effect on full cycles
+   before deciding anything about references or submissions
+   (recommended). B) Go further and plan to regenerate the references
+   with RK45 or a smaller base step. C) Record the finding and leave
+   the code as it is." Answer: "A" (verbatim.) Read as (a reading): a
+   new option for the factor in the loop's base step (today 0.5 in
+   `dt = 0.5*dx/vpmax`) is agreed, default unchanged so every existing
+   case and reference gives the same result; its name is chosen under
+   the 2026-12-02 delegation and stated on row 19 before use (the
+   design note there is the starting point); it lands as a gated `src/`
+   change with a version bump and a test that the default reproduces
+   the references. With it, full bp5 and bp7 cycles are measured at the
+   default, half and quarter factor and with RK45, on the adopted
+   full-cycle metrics (event times, peak slip rate, coseismic slip and
+   moment per event), and the table goes on row 19. NOT decided:
+   regenerating any reference, changing the default factor, anything
+   about the submitted benchmark results; those come back to the owner
+   with that table.
    (h) end state, owner 2026-11-13: "in the end, mumps is a choice o petcs".
    One PETSc time loop; MUMPS, BDDC and AMG are solver choices inside it and
    `solveTimeLoopMUMPS.f90` retires. Before it retires: PETSc-with-MUMPS

@@ -258,7 +258,7 @@ Every entry below is an attribute of the `parameters` class in `scripts/defaultP
 
 * **`dt_cfl_factor`** -- default `0.5`
 
-  base time-step CFL factor f: dt = min(f*dx/vpmax, f*400/vpmax). 0.5 : default, the value every reference result was made with. Smaller values shrink the base step, which quantises the rupture steps, and so lower the step-size error at proportionally higher cost. Must be in (0, 0.5]; not allowed with time_integrator = 2.
+  base time-step CFL factor f: dt = min(f*dx/vpmax, f*400/vpmax). 0.5 : default, the value every reference result was made with. Smaller values shrink the base step, which quantises the rupture steps, and so lower the step-size error at proportionally higher cost. Must be in (0, 0.5]; not allowed with time_integrator = 2. Measured error of the default 0.5 against RK45 (v1.27.0, measured once): bp7 full event, peak slip rate 7.6 % low (3.8 % at 0.25, 1.8 % at 0.125; about first order in f), moment 0.35 % low, station slip 0.31 % low, event end 1.1 % late; bp5 whole event, peak slip rate 1.4 % low, moment, slip and end time within 0.16 %. Cost on bp7: 1358, 2179, 3661 steps (loop time 82, 115, 180 s) at f = 0.5, 0.25, 0.125, against 455 steps (54 s) for time_integrator = 2 (RK45, solver 4). See running-a-case.md.
 
 * **`dtmax`** -- default `0.0`
 

@@ -56,6 +56,16 @@ Edit `user_defined_params.py`. Every setting is an attribute of `par`; see
   `dtmax`. The base step is `dt = min(f*dx/vpmax, f*400/vpmax)` with `f = dt_cfl_factor`
   (default 0.5, allowed range (0, 0.5]); a smaller `f` halves the rupture-step quantisation
   error per halving, at proportionally more steps.
+  The base-step loop is first order in `f`. Measured against RK45 on a full
+  rupture (v1.27.0, measured once), the default `f = 0.5`
+  gives, on BP7, a peak slip rate 7.6 % low (3.8 % low at `f = 0.25`, 1.8 %
+  low at `f = 0.125`), moment 0.35 % low, station slip 0.31 % low and the
+  event end 1.1 % late; on BP5, a peak slip rate 1.4 % low with moment, slip
+  and end time within 0.16 %. Cost on BP7: 1358, 2179 and 3661 steps (loop
+  time 82, 115 and 180 s) at `f` = 0.5, 0.25 and 0.125, against 455 steps
+  (54 s) for `time_integrator = 2` (RK45, `solver = 4`). The default stays
+  0.5 so that existing results reproduce; use a smaller `f` or RK45 when the
+  peak slip rate of a rupture matters.
 * `2` is an adaptive Runge-Kutta integrator, the Dormand-Prince 5(4) pair
   (Dormand and Prince, 1980), experimental. Its unknowns are the fault
   displacement and the state (ln(V0*theta/Dc) for `friclaw = 3`, psi for

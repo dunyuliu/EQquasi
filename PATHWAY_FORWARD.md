@@ -770,6 +770,26 @@ build, run and traps are in `CLAUDE.md`.
    regenerating any reference, changing the default factor, anything
    about the submitted benchmark results; those come back to the owner
    with that table.
+   Owner, 2026-12-08 08:43 CST, shown the full-cycle table (bp7 full event: peak
+   slip rate 7.6 / 3.8 / 1.8 % low at `par.dt_cfl_factor` 0.5 / 0.25 /
+   0.125 against RK45, moment 0.35 / 0.15 / 0.04 % low; bp5 whole
+   event: peak 1.36 % low at 0.5, end time, moment and slip within
+   0.16 %) and asked: "1. A) Keep the default at 0.5 and document the
+   measured error, with the smaller factor and RK45 as options for
+   accuracy (recommended for now, since references and submissions
+   stay reproducible). B) Change the default factor to 0.25, which
+   changes every result slightly and needs the references regenerated.
+   C) Plan a move to RK45 as the default integrator for slip to
+   traction, with new references." Answer: "A" (verbatim.) Read as (a
+   reading): the default of `par.dt_cfl_factor` stays 0.5 and no
+   reference is regenerated; the user documentation states the measured
+   error of the default loop in a rupture (peak slip rate several
+   percent low, about first order in the factor; moment, slip and event
+   timing within a fraction of a percent), names the smaller factor and
+   `par.time_integrator = 2` (RK45) as the options for accuracy with
+   their measured cost, and points to the table on row 19. Row 19 then
+   closes on that documentation landing. NOT decided: a note on the
+   submitted benchmark results; any future change of default.
    (h) end state, owner 2026-11-13: "in the end, mumps is a choice o petcs".
    One PETSc time loop; MUMPS, BDDC and AMG are solver choices inside it and
    `solveTimeLoopMUMPS.f90` retires. Before it retires: PETSc-with-MUMPS

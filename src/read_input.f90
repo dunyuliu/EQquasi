@@ -317,6 +317,28 @@ subroutine readmodel
             write(*,*) 'There is no built-in tolerance. Rerun case.setup.'
             stop 510
         endif
+        ! Base time-step CFL factor. KEYWORD line 'dt_cfl_factor <f>' after the
+        ! rk_* lines and before faultgeom; absent -> put the line back and keep
+        ! the default 0.5. Written by case.setup only when f /= 0.5.
+        dt_cfl_factor = 0.5d0
+        read(1002,'(A)',iostat=ios) capsLine
+        if (ios == 0) then
+            if (index(adjustl(capsLine), 'dt_cfl_factor') == 1) then
+                capsLine = adjustl(capsLine)
+                read(capsLine(14:),*,iostat=iosCaps) dt_cfl_factor
+                ! .not.(...) also rejects NaN.
+                if (iosCaps /= 0 .or. .not. (dt_cfl_factor > 0.0d0 .and. dt_cfl_factor <= 0.5d0)) then
+                    write(*,*) 'model.txt: expected "dt_cfl_factor <finite value in (0, 0.5]>", got: ', trim(capsLine)
+                    stop 515
+                endif
+                if (time_integrator == 2) then
+                    write(*,*) 'model.txt: par.time_integrator = 2 (RK45) chooses its own step and does not apply par.dt_cfl_factor; remove it'
+                    stop 515
+                endif
+            else
+                backspace(1002)
+            endif
+        endif
         ! Optional per-fault geometry block, one line per fault:
         !   xlo xhi ycoor zlo zhi   (meters)
         ! Appended after the bp8 block and read with iostat so a model.txt
@@ -340,6 +362,7 @@ subroutine readmodel
     capsActive = (C_normal_stress_caps == 1)
     if (me == 0 .and. xi_gamma > 0.0d0) write(*,'(X,A,F6.3,A,F6.3,A)') &
         '= time step: Lapusta et al. (2000) per-node xi, gamma = ', xi_gamma, ', cap ', ksi, ' ='
+    if (me == 0) write(*,'(X,A,F6.3,A)') '= time step: base CFL factor dt_cfl_factor = ', dt_cfl_factor, ' ='
     if (me == 0 .and. time_integrator == 2) write(*,'(X,A,4ES10.3,A)') &
         '= time integrator: 2, adaptive RK45 (Dormand-Prince 5(4)); rk_rtol, rk_atol_slip, rk_atol_state, rk_safety = ', &
         rk_rtol, rk_atol_slip, rk_atol_state, rk_safety, ' ='
@@ -437,7 +460,7 @@ subroutine readmodel
     ! mu0 + |amp|, and vp scales with sqrt(mu) (vp/vs is kept).
     vpmax = mat0(1,1)
     if (mat_het == 1) vpmax = mat0(1,1)*sqrt((mat0(1,3)*mat0(1,2)**2 + abs(mat_het_amp))/(mat0(1,3)*mat0(1,2)**2))
-    dt = min(0.5d0*dx/vpmax, 0.5d0*400.0d0/vpmax) ! minimum time step size based on CFL criteria with alpha = 0.5.
+    dt = min(dt_cfl_factor*dx/vpmax, dt_cfl_factor*400.0d0/vpmax) ! base time step from the CFL criterion, alpha = dt_cfl_factor (default 0.5).
     dymax = min(12.0d0*dx, 3.0d3) ! The coarsest element size near ymax/ymin in m.
     
     ! Mode 2 (quasi-static phase of fdc) runs until the next rupture, i.e.

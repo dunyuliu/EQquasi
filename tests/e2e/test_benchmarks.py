@@ -557,6 +557,36 @@ def test_xi_gamma_per_node_step_runs_and_matches_eq15():
     assert "lapusta_xi: no stable step" in r_bad.stdout + r_bad.stderr
 
 
+@pytest.mark.e2e_fast
+def test_dt_cfl_factor_halves_base_step():
+    """par.dt_cfl_factor = 0.25 halves the base step against the default 0.5.
+
+    test.bp5.qdc.2000, 101 steps, 2 ranks: the smallest time-step in
+    global.dat is the base dt; it must halve (the real Fortran path in
+    read_input.f90, not a source pin)."""
+    import numpy as np
+
+    def run(name, extra):
+        workdir = os.path.join(WORK_ROOT, f"e2e.dtcfl_{name}")
+        e = C.env()
+        shutil.rmtree(workdir, ignore_errors=True)
+        subprocess.run([str(ROOT / "scripts" / "create.newcase"), workdir, "test.bp5.qdc.2000"],
+                       cwd=str(ROOT), env=e, check=True, capture_output=True)
+        with open(os.path.join(workdir, "user_defined_params.py"), "a") as f:
+            f.write("par.nstep = 101\n" + extra)
+        subprocess.run(["./case.setup"], cwd=workdir, env=e, check=True, capture_output=True)
+        r = subprocess.run(["bash", "run.sh"], cwd=workdir, env=e, capture_output=True,
+                           text=True, timeout=900)
+        assert r.returncode == 0, f"{name}: run.sh exit {r.returncode}\n{r.stdout[-3000:]}"
+        t = np.loadtxt(os.path.join(workdir, "result", "cycle0", "global.dat"), usecols=(0,))
+        info = json.load(open(os.path.join(workdir, "result", "cycle0", "runInfo.json")))
+        return np.diff(t).min(), info["dt_cfl_factor"]
+
+    (base, f_base), (half, f_half) = run("default", ""), run("quarter", "par.dt_cfl_factor = 0.25\n")
+    assert f_base == 0.5 and f_half == 0.25, f"runInfo dt_cfl_factor {f_base!r}, {f_half!r}"
+    assert abs(half / base - 0.5) < 1e-6, f"base step {base!r} -> {half!r}, ratio {half / base:.6f}"
+
+
 def _binary_has_petsc():
     exe = C.installed_binary()
     if exe is None:

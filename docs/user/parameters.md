@@ -256,6 +256,10 @@ Every entry below is an attribute of the `parameters` class in `scripts/defaultP
 
   true well radius, m. BP8 Table 1 (2026-08-12 revision).
 
+* **`dt_cfl_factor`** -- default `0.5`
+
+  base time-step CFL factor f: dt = min(f*dx/vpmax, f*400/vpmax). 0.5 : default, the value every reference result was made with. Smaller values shrink the base step, which quantises the rupture steps, and so lower the step-size error at proportionally higher cost. Must be in (0, 0.5]; not allowed with time_integrator = 2.
+
 * **`dtmax`** -- default `0.0`
 
   cap on the adaptive time step, s. 0 means no cap.

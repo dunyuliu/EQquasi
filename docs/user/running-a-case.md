@@ -57,7 +57,7 @@ Edit `user_defined_params.py`. Every setting is an attribute of `par`; see
   (default 0.5, allowed range (0, 0.5]); a smaller `f` halves the rupture-step quantisation
   error per halving, at proportionally more steps.
   The base-step loop is first order in `f`. Measured against RK45 on a full
-  rupture (v1.27.0, measured once, board row 19), the default `f = 0.5`
+  rupture (v1.27.0, measured once), the default `f = 0.5`
   gives, on BP7, a peak slip rate 7.6 % low (3.8 % low at `f = 0.25`, 1.8 %
   low at `f = 0.125`), moment 0.35 % low, station slip 0.31 % low and the
   event end 1.1 % late; on BP5, a peak slip rate 1.4 % low with moment, slip

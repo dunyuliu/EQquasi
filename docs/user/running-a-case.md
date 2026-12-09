@@ -110,6 +110,38 @@ come first. It is honoured by both integrators with `solver = 3` or `4`
 (`solver = 1` or `2` stops with code 511), so two runs can be compared at one
 time instead of one step count.
 
+### Time-step control: constant `xi` or per-node `xi_gamma`
+
+With `time_integrator = 1`, two controls set the step size, and both stay.
+
+* **Constant `xi` (the default, `xi_gamma = 0`).** One step for the whole
+  fault, `xi*Dc/Vmax` with `xi = 0.2`. Every shipped reference result was made
+  this way. Use it to reproduce existing results and for ordinary cases. Its
+  limit: when `xi` is above the stability bound of Lapusta et al. (2000,
+  eq. 15) the step oscillates between events (one reported 1 km, `xi = 0.2` case reversed
+  the sign of the step-to-step change in 90-97 % of interseismic steps, against
+  0-1 % per node); event times moved by under 1 yr over five events in that
+  case.
+* **Per-node `xi_gamma` (an option).** Set `xi_gamma = pi/4` to give every
+  fault node its own bound from its local `a*sigma` and cell size, with `xi`
+  as the cap. It removes the oscillation and takes far fewer steps in a
+  rupture, at the price of a later and lower peak. Choose the cap by what the
+  run must resolve: a smaller cap keeps event timing, a larger one saves
+  steps. The run stops with exit code 13 if a node has no stable step (`a*sigma <= 0`,
+  or its cell is too large; see [Troubleshooting](troubleshooting.md)).
+  Per-node stepping is not available with `time_integrator = 2`.
+
+Measured behaviour (each one run, one rank, not an independent oracle):
+
+| Case | Constant `xi` | Per-node, cap 0.1 |
+|---|---|---|
+| `bp1002.qdc.2500`, one event, 1.0e5 s | n/a | 1064 steps against 3821 at cap 0.015 (3.6x fewer); peak slip rate within 0.05 %; time of the peak 6 % later (1.4 s) |
+| `test.stepover.qdc.1000` | the shipped reference | a cap of 0.1 triggers a start-up transient: the first step, `xi*Dc/V0`, is oversized (1.3e7 s); a cap of 0.015 reproduces the constant-`xi` run |
+| `liu2020`, the single rupture episode | `xi = 0.2`, 10000 steps | onset 0.08 % later, peak slip rate 18 % lower, about 2x the steps for the same simulated span |
+
+On a case that starts with a large `Vmax` or near a rupture, check the first
+steps of `log/cycle0.log` when raising the cap.
+
 ## Set up
 
 ```

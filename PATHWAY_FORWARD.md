@@ -805,9 +805,17 @@ build, run and traps are in `CLAUDE.md`.
    one-line reason, any worktree with work that is not on master, a
    live process, or uncommitted tracked edits whose content is not on
    master. Never remove owner-relays-3 (the invoking session's), c23-read
-   or lapusta-xi (another session's), or the main checkout. Question 2
-   of that brief (phasing out constant xi) was not answered and stays
-   with the owner.
+   or lapusta-xi (another session's), or the main checkout.
+   Owner, same day 11:04 CST, on question 2 of that brief, "Phasing out
+   constant `xi` in favour of per-node stepping: A) keep it on hold,
+   since per-node is not shown better and needs about twice the steps
+   on liu2020 (recommended); B) plan the switch": "2: keep both"
+   (verbatim.) Read as (a reading): both time-step controls stay
+   supported, constant `xi` as the default and per-node stepping
+   (`par.xi_gamma`) as the documented option, each with its reference
+   set; row 6 step 3 (phasing out constant xi) is dropped, not held, and
+   row 6 closes once the user documentation states both and when to use
+   each. No default changes.
    (h) end state, owner 2026-11-13: "in the end, mumps is a choice o petcs".
    One PETSc time loop; MUMPS, BDDC and AMG are solver choices inside it and
    `solveTimeLoopMUMPS.f90` retires. Before it retires: PETSc-with-MUMPS

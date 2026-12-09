@@ -790,6 +790,32 @@ build, run and traps are in `CLAUDE.md`.
    their measured cost, and points to the table on row 19. Row 19 then
    closes on that documentation landing. NOT decided: a note on the
    submitted benchmark results; any future change of default.
+   Owner, 2026-12-09 11:03 CST, replying to the daily brief, whose question 1 was
+   "The 59 kept worktrees and their branches: A) close each against its
+   merged PR by content, keeping only those with work not on master
+   (recommended); B) keep them all": "clear the worktrees if outdated"
+   (verbatim.) Read as (a reading): remove each worktree, and its local
+   and remote branch, whose work is outdated: its changes are already on
+   master (shown by content: the files it changes are identical on
+   master, or its merged PR's tree equals its tip, or its diff against
+   master is empty once rebased), or it is a superseded spike, board or
+   relay branch whose purpose is closed on this board. Before removing,
+   copy into `runs/` any gitignored run output or evidence that this
+   board or `docs/dev/board_history.md` cites. Keep, and list with a
+   one-line reason, any worktree with work that is not on master, a
+   live process, or uncommitted tracked edits whose content is not on
+   master. Never remove owner-relays-3 (the invoking session's), c23-read
+   or lapusta-xi (another session's), or the main checkout.
+   Owner, same day 11:04 CST, on question 2 of that brief, "Phasing out
+   constant `xi` in favour of per-node stepping: A) keep it on hold,
+   since per-node is not shown better and needs about twice the steps
+   on liu2020 (recommended); B) plan the switch": "2: keep both"
+   (verbatim.) Read as (a reading): both time-step controls stay
+   supported, constant `xi` as the default and per-node stepping
+   (`par.xi_gamma`) as the documented option, each with its reference
+   set; row 6 step 3 (phasing out constant xi) is dropped, not held, and
+   row 6 closes once the user documentation states both and when to use
+   each. No default changes.
    (h) end state, owner 2026-11-13: "in the end, mumps is a choice o petcs".
    One PETSc time loop; MUMPS, BDDC and AMG are solver choices inside it and
    `solveTimeLoopMUMPS.f90` retires. Before it retires: PETSc-with-MUMPS

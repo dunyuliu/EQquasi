@@ -816,6 +816,37 @@ build, run and traps are in `CLAUDE.md`.
    set; row 6 step 3 (phasing out constant xi) is dropped, not held, and
    row 6 closes once the user documentation states both and when to use
    each. No default changes.
+   Owner, 2026-12-14 16:36 CST, replying to the brief of 2026-12-10, whose
+   question was "1. The 19 kept worktrees, mostly undecided work or
+   uncleared data: A) leave them until their board rows close
+   (recommended); B) review them one by one now": "1a" (verbatim.) Read
+   as (a reading): the 19 kept worktrees stay as they are; each is
+   removed when the board row or decision it belongs to closes, under
+   the 2026-12-09 "clear the worktrees if outdated" rule.
+   Owner, 2026-12-14 16:39 CST, asked what is next with "1. A) Resume the
+   solver-layer refactor (steps 2-5), which leads toward the single
+   PETSc loop (recommended, because it is what the open board row is
+   waiting on). B) Do the slip-to-traction build speed-up first; it
+   needs you to approve a name such as `-eq_s2t_batch`. C) Pause the
+   project here.": "1a" (verbatim.) Read as (a reading): the unattended
+   run resumes on the solver-layer refactor design agreed on 2026-11-18
+   ("3A": go, gated at 1e-9), steps 2 to 5, one gated PR per step,
+   behaviour-preserving (gold unchanged at the tier bar, performance
+   recorded before and after), under the 2026-12-02 delegation for
+   names inside the design. The end state (h) of this row, retiring the
+   native MUMPS loop, changes what `par.solver` means and is NOT covered
+   by this answer: it comes back to the owner when the refactor reaches
+   it. The slip-to-traction build speed-up is not started.
+   Owner, same day 16:40 CST: "/research and autopilot self evolve"
+   (verbatim.) Read as (a reading): beside the unattended run, a
+   self-paced research campaign is started on this project: the senior
+   researcher reads what changed, searches the literature, picks the
+   next best route and hands what needs building to the conductor; the
+   owner's word for dispatching the senior researcher is given by this
+   message for the campaign. No budget is stated, so the campaign runs
+   self-paced under the limits already on this row (no major bump, no
+   results-changing default, no reference regeneration, Vista ceiling,
+   shared-host constraint, paused rows stay paused).
    (h) end state, owner 2026-11-13: "in the end, mumps is a choice o petcs".
    One PETSc time loop; MUMPS, BDDC and AMG are solver choices inside it and
    `solveTimeLoopMUMPS.f90` retires. Before it retires: PETSc-with-MUMPS

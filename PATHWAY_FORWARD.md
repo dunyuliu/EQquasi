@@ -823,6 +823,20 @@ build, run and traps are in `CLAUDE.md`.
    as (a reading): the 19 kept worktrees stay as they are; each is
    removed when the board row or decision it belongs to closes, under
    the 2026-12-09 "clear the worktrees if outdated" rule.
+   Owner, 2026-12-14 16:39 CST, asked what is next with "1. A) Resume the
+   solver-layer refactor (steps 2-5), which leads toward the single
+   PETSc loop (recommended, because it is what the open board row is
+   waiting on). B) Do the slip-to-traction build speed-up first; it
+   needs you to approve a name such as `-eq_s2t_batch`. C) Pause the
+   project here.": "1a" (verbatim.) Read as (a reading): the unattended
+   run resumes on the solver-layer refactor design agreed on 2026-11-18
+   ("3A": go, gated at 1e-9), steps 2 to 5, one gated PR per step,
+   behaviour-preserving (gold unchanged at the tier bar, performance
+   recorded before and after), under the 2026-12-02 delegation for
+   names inside the design. The end state (h) of this row, retiring the
+   native MUMPS loop, changes what `par.solver` means and is NOT covered
+   by this answer: it comes back to the owner when the refactor reaches
+   it. The slip-to-traction build speed-up is not started.
    (h) end state, owner 2026-11-13: "in the end, mumps is a choice o petcs".
    One PETSc time loop; MUMPS, BDDC and AMG are solver choices inside it and
    `solveTimeLoopMUMPS.f90` retires. Before it retires: PETSc-with-MUMPS

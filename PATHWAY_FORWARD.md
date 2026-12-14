@@ -837,6 +837,16 @@ build, run and traps are in `CLAUDE.md`.
    native MUMPS loop, changes what `par.solver` means and is NOT covered
    by this answer: it comes back to the owner when the refactor reaches
    it. The slip-to-traction build speed-up is not started.
+   Owner, same day 16:40 CST: "/research and autopilot self evolve"
+   (verbatim.) Read as (a reading): beside the unattended run, a
+   self-paced research campaign is started on this project: the senior
+   researcher reads what changed, searches the literature, picks the
+   next best route and hands what needs building to the conductor; the
+   owner's word for dispatching the senior researcher is given by this
+   message for the campaign. No budget is stated, so the campaign runs
+   self-paced under the limits already on this row (no major bump, no
+   results-changing default, no reference regeneration, Vista ceiling,
+   shared-host constraint, paused rows stay paused).
    (h) end state, owner 2026-11-13: "in the end, mumps is a choice o petcs".
    One PETSc time loop; MUMPS, BDDC and AMG are solver choices inside it and
    `solveTimeLoopMUMPS.f90` retires. Before it retires: PETSc-with-MUMPS

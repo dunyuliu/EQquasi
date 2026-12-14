@@ -816,6 +816,13 @@ build, run and traps are in `CLAUDE.md`.
    set; row 6 step 3 (phasing out constant xi) is dropped, not held, and
    row 6 closes once the user documentation states both and when to use
    each. No default changes.
+   Owner, 2026-12-14 16:36 CST, replying to the brief of 2026-12-10, whose
+   question was "1. The 19 kept worktrees, mostly undecided work or
+   uncleared data: A) leave them until their board rows close
+   (recommended); B) review them one by one now": "1a" (verbatim.) Read
+   as (a reading): the 19 kept worktrees stay as they are; each is
+   removed when the board row or decision it belongs to closes, under
+   the 2026-12-09 "clear the worktrees if outdated" rule.
    (h) end state, owner 2026-11-13: "in the end, mumps is a choice o petcs".
    One PETSc time loop; MUMPS, BDDC and AMG are solver choices inside it and
    `solveTimeLoopMUMPS.f90` retires. Before it retires: PETSc-with-MUMPS

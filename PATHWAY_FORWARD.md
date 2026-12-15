@@ -1927,3 +1927,21 @@ Authority read: the 2026-12-02 delegation (decide, record, land gated PRs one at
 - Advisories (audit, not changed): MPI names now come from `use mpi` where they came through `petscksp` before (same behaviour unless PETSc is built on `mpi_f08`; not checked); CI does not compile this file.
 - NOT RUN: a quiet-host timing; the stoptag and `eqquasi_mode == 2` exit paths; solver 4 beyond the bp5 and bp7 cases of the driver at 4 ranks.
 - Next: step 3, second sub-pull request, slip to traction (row 20's Schur build lands after it as an opt-in path). Owner decision 1 of round 1 (wide BP8 box) still unanswered, nothing on it runs. Running: nothing. Open work pull requests: none after this board PR.
+
+### Row 1, refactor step 3b, slip-to-traction helpers (2026-12-15)
+
+- Landed: pull request 382, squash `6438469`, v1.27.3, not tagged (batched with 1.27.1 and 1.27.2 into one release after step 3). Cut decided under the 2026-12-02 delegation (the design leaves the boundary open; smallest behaviour-preserving cut chosen): `ddS2tW`, `ddS2tRhs`, `ddS2tRedistribute` and `ddS2tA2A` become procedures of module `ddS2tOperator`, next to `ddOutputWriters` in `src/solveTimeLoopPETScDD.f90` (no new file). The other four, `ddS2tSetState`, `ddS2tBuild`, `ddS2tApply`, `ddS2tStations`, stay contained: each calls the host's `ddFltPack`, `ddFltUnpack` or `ddBoundFtKu`, and passing those as procedure arguments needs gfortran trampolines (executable stack); they move in the next sub-pull request together with the `ddFlt*` and `ddBound*` helpers they call. Options not taken: all eight with procedure arguments (trampolines); one state type for the `s2t*` arrays (10 plain arguments at the single call site instead, because a type would rewrite every `s2t*` reference in the code that stays contained). Undo: inline the four bodies back into the contained block. The Schur build is not in this PR. No test edited.
+- Gate (`runs/20261215_refactor_step3b/`, binary md5 a5f0ac2d39ac8dfb9c1a09e4e72c6ce5, baseline 1.27.0, plus 6 new 1.27.0 solver-4 4-rank runs; host load 0.3 to 7 from other users):
+
+| Gate | Result |
+|---|---|
+| 1 rank, 10 cases, 346 files (`np1_identity.txt`) | 326 byte-identical; 20 (bp8) differ only in the version and date header lines; the 3 solver-4 cases byte-identical; stdout identical, 10 of 10 |
+| 4 ranks, 1e-9 comparator (`compare_1e-9.txt`) | 7 cases incl. solver 4 on bp5, bp7, bp8 gs.10 (new here); 0 failing files, 0 new-only failures |
+| Fast tier (agent) | 482 passed, 0 skipped |
+| Local `-m e2e_fast`, MACHINE=conda-linux | 142 passed, 0 skipped, EXIT=0 |
+| Code audit | none; advisory: CI never compiles this file (`-m ubuntu`), the local conda-linux build is the compile check of the `only:` lists |
+| CI | run 49519224570 success on d999948 |
+
+- Performance (paired, two rounds; new over base s/step): solver 4 bp5 1 rank 0.963, 0.965; bp7 1 rank 0.933, 0.944; bp5 4 ranks 1.080, 1.184, inside the baseline's own 4-rank spread (0.0350 to 0.0458 s/step over four runs; new 0.0333 to 0.0467): unresolved on this host. Factorization within 0.6 %, peak RSS within 0.6 %. `EQ_S2T built sec` bp5 4 ranks: 166.9 to 168.2 baseline, 157.5 to 158.8 new (about 5 % lower, cause not investigated). MEASURED, not quiet-host.
+- NOT RUN: a quiet-host timing; stoptag and `eqquasi_mode == 2` exit paths. The gate's 4-rank solver-4 cases are new (step 2 had solver 4 at 1 rank only); the 3a 1.27.2 binary was not run on them.
+- Next: step 3, third sub-pull request: the `ddFlt*` and `ddBound*` helpers together with the four remaining s2t procedures (then RK45). Row 20's Schur build lands after the slip-to-traction move completes. Owner decision 1 of round 1 (wide BP8 box) still unanswered, nothing on it runs. Running: nothing. Open work pull requests: none after this board PR.

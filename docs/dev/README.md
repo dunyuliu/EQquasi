@@ -5,5 +5,6 @@
 - [`CLAUDE.md`](../../CLAUDE.md) -- agent working notes: build, test, traps.
 - [`board_history.md`](board_history.md) -- closed board rows and the findings behind them.
 - [`research_2026-12-14_round1.md`](research_2026-12-14_round1.md) -- research round 1 after v1.27.0: routes, a Schur-build model benchmark, ranking.
+- [`research_2026-12-15_round2.md`](research_2026-12-15_round2.md) -- research round 2: refactor step 2 kept, Schur build measured on the code's matrix, next slice.
 
 User documentation is the MkDocs site under `docs/user/`.

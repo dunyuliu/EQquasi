@@ -1908,3 +1908,22 @@ Authority read: the 2026-12-02 delegation (decide, record, land gated PRs one at
 - Planned, not decided: the Schur build lands as an opt-in build path after step 3's slip-to-traction sub-pull request; its option name is stated on row 20 before use. Making it the default changes results at round-off and is the owner's decision.
 - Owner decision 1 of round 1 (the wide BP8 box) is still unanswered; its mid-size condition is now met by the gs.10 run at 8 ranks.
 - Running: nothing. Open work pull requests: none.
+
+### Row 1, refactor step 3a, output writers (2026-12-15)
+
+- Landed: pull request 380, squash `a6748bf`, v1.27.2, not tagged (versions 1.27.1 and 1.27.2 batched into one release after step 3, round 2's decision). The nine output writers of the distributed loop (`ddColsToFile`, `ddWriteNodal`, `ddWriteMeshFiles`, `ddIOCheck`, `ddTextRecords`, `ddProfSetup`, `ddWriteProf`, `ddWriteCplot`, `ddProfLines`) are procedures of module `ddOutputWriters`, at the top of `src/solveTimeLoopPETScDD.f90` (no new file; `onFaultHelpers` not used because its makefile rule has no netCDF include path, which `ddColsToFile` needs). Each has `implicit none` and an explicit `use globalvar, only:` list; the only host locals they used (`nodeOwner`, `gnode`, `nOwnNodes`, `profN`, `profI`, `profP`) are arguments; confirmed two ways (a `-fdump-tree-original` of the old code; a compile that fails on any unlisted name). No test edited.
+- Gate (`runs/20261215_refactor_step3a/`, binary md5 9c957fd27dbb71ee2c4a91a30ec41e82, baseline the 1.27.0 results of step 2; host load 1.6 to 6 from other users):
+
+| Gate | Result |
+|---|---|
+| 1 rank, 10 cases, 346 files (`np1_identity.txt`) | 326 byte-identical; 20 (bp8 gs.10) differ only in the `# version=`, `# code_version=` and `# date=` headers (baseline ran 2026-12-14), 0 other differences; stdout identical after normalizing numbers, 10 of 10 |
+| 4 ranks, 1e-9 comparator (`compare_1e-9.txt`) | 4 cases, 0 failing files, 0 new-only failures |
+| Fast tier (agent) | 482 passed, 0 skipped |
+| Local `-m e2e_fast`, MACHINE=conda-linux (`e2e_fast.log`) | 142 passed, 0 skipped, EXIT=0 |
+| Code audit (read-only, name-by-name, call sites, the two step 2 retargeted contract tests, 64-bit PETSc index property, no-PETSc link, docs) | none; the 64-bit property unchanged (no PetscInt value reaches the writers); the contract tests still check what they claim |
+| CI | run 49494580626, success on head e23f854; it never compiles this file (only the conda-linux build does), so the local gate is the evidence |
+
+- Performance, paired back to back, two rounds (`perfbase/`, `perfnew/`; new over base s/step): bp5 np4 0.978, 0.992; bp7 np4 0.990, 1.009; bp5 np1 1.001, 0.999; factorization within 1 %, peak RSS within 1.2 %. The first gate runs showed 0.72 to 0.81 at 4 ranks because the baseline ran at load 4 to 9; the paired rerun settles it. MEASURED, not a quiet-host timing.
+- Advisories (audit, not changed): MPI names now come from `use mpi` where they came through `petscksp` before (same behaviour unless PETSc is built on `mpi_f08`; not checked); CI does not compile this file.
+- NOT RUN: a quiet-host timing; the stoptag and `eqquasi_mode == 2` exit paths; solver 4 beyond the bp5 and bp7 cases of the driver at 4 ranks.
+- Next: step 3, second sub-pull request, slip to traction (row 20's Schur build lands after it as an opt-in path). Owner decision 1 of round 1 (wide BP8 box) still unanswered, nothing on it runs. Running: nothing. Open work pull requests: none after this board PR.

@@ -99,6 +99,8 @@ subroutine solveTimeLoopPETScDD
     ! per solve. s2tS/s2tC hold rows s2tDspB(me)+1 .. s2tDspB(me)+s2tNrB of the global
     ! pair order (the order of s2tDsp); s2tSu/s2tCu are the rows of the station dofs.
     PetscBool                  :: useS2t, s2tFull
+    PetscBool                  :: s2tSchurOn   ! SPIKE (branch spike-s2t-schur): -eq_spike_s2t_schur
+    integer (kind = 4)         :: s2tSpikeN0 = 0   ! SPIKE: free rows owned by rank 0
     Mat                        :: Fmm, Bmm, Xmm
     real (kind = dp), allocatable :: s2tS(:,:), s2tC(:), s2tGall(:), s2tOwn(:)
     integer (kind = 4), allocatable :: s2tCnt(:), s2tDsp(:)
@@ -628,6 +630,11 @@ subroutine solveTimeLoopPETScDD
         call PCFactorGetMatrix(pc, Fmm, perr)
         CHKERRA(perr)
         call ddS2tBuild
+        ! SPIKE (branch spike-s2t-schur, not for merge): compare the solve-built
+        ! operator with the MUMPS Schur complement; the loop keeps the solve-built one.
+        call PetscOptionsHasName(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-eq_spike_s2t_schur', s2tSchurOn, perr)
+        CHKERRA(perr)
+        if (s2tSchurOn) call ddS2tSchurSpike
         ! Test hook (tests/e2e/test_benchmarks.py): -eq_s2t_plant_row <global row>
         ! doubles that row of the operator [S c] after the build, so the operator
         ! check of the next full-solve step (ddS2tStations) must stop the run.
@@ -1452,6 +1459,311 @@ contains
         if (me == 0) write(*,'(A,ES13.5,2I8)') 'EQ_S2T built sec ncol nbat ', s2tBuildSec, s2tNcol, nbat
         flush(6)
     end subroutine ddS2tBuild
+
+    subroutine ddS2tSchurSpike
+        ! SPIKE (branch spike-s2t-schur, not for merge; board row 20). Under
+        ! -eq_spike_s2t_schur, after ddS2tBuild: assemble K2 over the free dofs plus
+        ! the s2tNcol fault-pair dofs, factor it once with MUMPS with the fault-pair
+        ! dofs as the Schur set, fetch the dense Schur complement on rank 0 and
+        ! compare it entry by entry with the solve-built s2tS. Nothing downstream
+        ! reads the Schur complement. The far-field column and the station rows are
+        ! not compared. Every missing piece aborts; there is no fallback.
+        !
+        ! K2 layout: rank 0 owns its free rows, then the s2tNcol fault-pair rows;
+        ! the other ranks own their free rows. Free block (F,F) is copied from Amat;
+        ! (F,C), (C,F), (C,C) come from the cached element stiffness beEs.
+        ! Sanity cap on the dense Schur complement held on rank 0: capGB.
+        real (kind = dp), parameter :: capGB = 64.0d0
+        integer (kind = 4), parameter :: cb = 64
+        Mat :: K2, Fs, Ssc
+        IS :: isc
+        MatFactorInfo :: finfo
+        MatFactorSchurStatus :: sst
+        PetscInt :: pnl2, pN2, prow, pnc, p22, pvS, pvO, pnis, rs, re
+        PetscCount :: pncoo
+        PetscInt, pointer :: pcols(:)
+        PetscScalar, pointer :: pvals(:), sa(:,:)
+        PetscInt, allocatable :: ci(:), cj(:), gfree(:), cis(:)
+        PetscScalar, allocatable :: cv(:)
+        real (kind = dp), allocatable :: cidx(:,:), lo(:,:), up(:,:)
+        integer (kind = 4) :: n0, b, m1, m2, n1, n2, j1, j2, ipass, c0, nc, kk, jg, ig, il, ie, ii
+        integer (kind = 8) :: ncoo, nonF, nonFG, q
+        PetscInt :: g1, g2
+        logical :: c1, c2
+        real (kind = dp) :: gb, t0, tAsm, tSym, tNum, x, sm(4), smG(4), mx(5), mxG(5), aL, aU, aLfit, aUfit
+        real (kind = dp) :: dApp, dRaw, dOther, aApp, aFit
+        character (len = 5) :: tri
+        character (len = 24) :: f(9)
+
+        gb = 8.0d0*dble(s2tNcol)*dble(s2tNcol)/1.0d9
+        if (me == 0) write(*,'(A,I0,A,F0.3,A,F0.1)') 'EQ_S2T_SCHUR_PRE ncol=', s2tNcol, ' dense_S_GB=', gb, ' cap_GB=', capGB
+        flush(6)
+        if (gb > capGB) call spikeAbort('the dense Schur complement on rank 0 is over the sanity cap')
+
+        ! ---- K2 --------------------------------------------------------------
+        t0 = MPI_Wtime()
+        n0 = nOwnEq
+        call MPI_Bcast(n0, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, IERR)
+        s2tSpikeN0 = n0
+        allocate(gfree(max(1,nLocDof)))
+        call ISLocalToGlobalMappingApply(l2g, pnLoc, allLoc, gfree, perr)
+        CHKERRA(perr)
+        ! global column (0-based, the order of s2tDsp) of every local fault-pair dof
+        allocate(cidx(ndof,numnp))
+        cidx = -1.0d0
+        call VecGhostGetLocalForm(fvec, floc, perr)
+        CHKERRA(perr)
+        call VecGetArray(floc, parr, perr)
+        CHKERRA(perr)
+        parr = -1.0d0
+        do ii = 1, 6*nOwnF
+            parr(ii) = dble(s2tDsp(me) + ii - 1)
+        enddo
+        call VecRestoreArray(floc, parr, perr)
+        CHKERRA(perr)
+        call VecGhostRestoreLocalForm(fvec, floc, perr)
+        CHKERRA(perr)
+        call VecGhostUpdateBegin(fvec, INSERT_VALUES, SCATTER_FORWARD, perr)
+        CHKERRA(perr)
+        call VecGhostUpdateEnd(fvec, INSERT_VALUES, SCATTER_FORWARD, perr)
+        CHKERRA(perr)
+        call ddFltUnpack(cidx, 1, nLocF)
+        call MatGetOwnershipRange(Amat, rs, re, perr)
+        CHKERRA(perr)
+        do ipass = 1, 2
+            ncoo = 0
+            nonF = 0
+            do prow = rs, re - 1
+                call MatGetRow(Amat, prow, pnc, pcols, pvals, perr)
+                CHKERRA(perr)
+                if (ipass == 2) then
+                    do ii = 1, int(pnc)
+                        ci(ncoo+ii) = spikeFree(prow)
+                        cj(ncoo+ii) = spikeFree(pcols(ii))
+                        cv(ncoo+ii) = pvals(ii)
+                    enddo
+                endif
+                ncoo = ncoo + pnc
+                call MatRestoreRow(Amat, prow, pnc, pcols, pvals, perr)
+                CHKERRA(perr)
+            enddo
+            do b = 1, nBE
+                do m1 = 1, nee
+                    n1 = ien((m1-1)/3+1, beEl(b))
+                    j1 = mod(m1-1,3) + 1
+                    if (beIdx(m1,b) > 0) then
+                        g1 = spikeFree(gfree(beIdx(m1,b)))
+                        c1 = .false.
+                    elseif (cidx(j1,n1) >= 0.0d0) then
+                        g1 = n0 + int(cidx(j1,n1) + 0.5d0)
+                        c1 = .true.
+                    else
+                        cycle
+                    endif
+                    do m2 = 1, nee
+                        n2 = ien((m2-1)/3+1, beEl(b))
+                        j2 = mod(m2-1,3) + 1
+                        if (beIdx(m2,b) > 0) then
+                            g2 = spikeFree(gfree(beIdx(m2,b)))
+                            c2 = .false.
+                        elseif (cidx(j2,n2) >= 0.0d0) then
+                            g2 = n0 + int(cidx(j2,n2) + 0.5d0)
+                            c2 = .true.
+                        else
+                            cycle
+                        endif
+                        if (.not. (c1 .or. c2)) cycle
+                        ncoo = ncoo + 1
+                        if (et(beEl(b)) /= 2) nonF = nonF + 1
+                        if (ipass == 2) then
+                            ci(ncoo) = g1
+                            cj(ncoo) = g2
+                            cv(ncoo) = beEs(m1,m2,b)
+                        endif
+                    enddo
+                enddo
+            enddo
+            if (ipass == 1) then
+                allocate(ci(max(1_8,ncoo)), cj(max(1_8,ncoo)), cv(max(1_8,ncoo)), stat = ie)
+                if (ie /= 0) call spikeAbort('cannot allocate the K2 triplets')
+            endif
+        enddo
+        pncoo = ncoo
+        pnl2 = pnOwn
+        if (me == 0) pnl2 = pnOwn + s2tNcol
+        pN2 = pneq + s2tNcol
+        call MatCreate(PETSC_COMM_WORLD, K2, perr)
+        CHKERRA(perr)
+        call MatSetSizes(K2, pnl2, pnl2, pN2, pN2, perr)
+        CHKERRA(perr)
+        call MatSetType(K2, MATAIJ, perr)
+        CHKERRA(perr)
+        call MatSetPreallocationCOO(K2, pncoo, ci, cj, perr)
+        CHKERRA(perr)
+        call MatSetValuesCOO(K2, cv, ADD_VALUES, perr)
+        CHKERRA(perr)
+        deallocate(ci, cj, cv, gfree, cidx)
+        call MatSetOption(K2, MAT_SPD, PETSC_TRUE, perr)
+        CHKERRA(perr)
+        call MatSetOption(K2, MAT_SYMMETRIC, PETSC_TRUE, perr)
+        CHKERRA(perr)
+        q = nonF
+        call MPI_Allreduce(q, nonFG, 1, MPI_INTEGER8, MPI_SUM, MPI_COMM_WORLD, IERR)
+        tAsm = MPI_Wtime() - t0
+        if (me == 0) write(*,'(A,ES11.4,A,I0,A,I0)') 'EQ_S2T_SCHUR_ASM asm_s=', tAsm, ' N2=', pN2, &
+            ' pair_entries_from_non_fault_elements=', nonFG
+        flush(6)
+
+        ! ---- one factorization, the fault-pair dofs as the Schur set (all on rank 0)
+        pnis = 0
+        if (me == 0) pnis = s2tNcol
+        allocate(cis(max(1,int(pnis))))
+        do ii = 1, int(pnis)
+            cis(ii) = n0 + ii - 1
+        enddo
+        call ISCreateGeneral(PETSC_COMM_WORLD, pnis, cis, PETSC_COPY_VALUES, isc, perr)
+        CHKERRA(perr)
+        call MatGetFactor(K2, MATSOLVERMUMPS, MAT_FACTOR_CHOLESKY, Fs, perr)
+        CHKERRA(perr)
+        call MatFactorSetSchurIS(Fs, isc, perr)
+        CHKERRA(perr)
+        call MatFactorInfoInitialize(finfo, perr)
+        CHKERRA(perr)
+        t0 = MPI_Wtime()
+        call MatCholeskyFactorSymbolic(Fs, K2, PETSC_NULL_IS, finfo, perr)
+        CHKERRA(perr)
+        tSym = MPI_Wtime() - t0
+        t0 = MPI_Wtime()
+        call MatCholeskyFactorNumeric(Fs, K2, finfo, perr)
+        CHKERRA(perr)
+        tNum = MPI_Wtime() - t0
+        p22 = 22
+        call MatMumpsGetInfog(Fs, p22, pvS, perr)
+        CHKERRA(perr)
+        call MatMumpsGetInfog(Fmm, p22, pvO, perr)
+        CHKERRA(perr)
+
+        ! ---- entry-by-entry comparison, both triangles, relation fitted ---------
+        if (me == 0) then
+            call MatFactorGetSchurComplement(Fs, Ssc, sst, perr)
+            CHKERRA(perr)
+            if (PetscObjectIsNull(Ssc)) call spikeAbort('MUMPS returned no Schur complement')
+            call MatDenseGetArrayRead(Ssc, sa, perr)
+            CHKERRA(perr)
+            if (size(sa,1) /= s2tNcol .or. size(sa,2) /= s2tNcol) call spikeAbort('the Schur complement is not ncol x ncol')
+        endif
+        allocate(lo(s2tNcol,cb), up(s2tNcol,cb), stat = ie)
+        if (ie /= 0) call spikeAbort('cannot allocate the comparison chunk')
+        aL = 1.0d0
+        aU = 1.0d0
+        do ipass = 1, 2
+            sm = 0.0d0
+            mx = 0.0d0
+            do c0 = 1, s2tNcol, cb
+                nc = min(cb, s2tNcol-c0+1)
+                if (me == 0) then
+                    do kk = 1, nc
+                        jg = c0 + kk - 1
+                        do ig = 1, s2tNcol
+                            lo(ig,kk) = sa(max(ig,jg), min(ig,jg))
+                            up(ig,kk) = sa(min(ig,jg), max(ig,jg))
+                        enddo
+                    enddo
+                endif
+                call MPI_Bcast(lo, s2tNcol*nc, MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, IERR)
+                call MPI_Bcast(up, s2tNcol*nc, MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, IERR)
+                do kk = 1, nc
+                    jg = c0 + kk - 1
+                    do il = 1, s2tNrB
+                        ig = s2tDspB(me) + il
+                        x = s2tS(il,jg)
+                        if (ipass == 1) then
+                            sm(1) = sm(1) + x*lo(ig,kk)
+                            sm(2) = sm(2) + lo(ig,kk)*lo(ig,kk)
+                            sm(3) = sm(3) + x*up(ig,kk)
+                            sm(4) = sm(4) + up(ig,kk)*up(ig,kk)
+                        else
+                            mx(1) = max(mx(1), abs(x))
+                            mx(2) = max(mx(2), abs(x - aL*lo(ig,kk)))
+                            mx(3) = max(mx(3), abs(x - aU*up(ig,kk)))
+                            mx(4) = max(mx(4), abs(x - lo(ig,kk)))
+                            mx(5) = max(mx(5), abs(x - up(ig,kk)))
+                        endif
+                    enddo
+                enddo
+            enddo
+            if (ipass == 1) then
+                call MPI_Allreduce(sm, smG, 4, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
+                if (.not. (smG(2) > 0.0d0 .and. smG(4) > 0.0d0)) call spikeAbort('a triangle of the Schur complement is all zero or NaN')
+                ! least-squares factor a in S_solve = a*S_schur, per triangle; applied
+                ! as exactly +1 or -1 when the fit is within 1e-6 of it, else as fitted
+                aLfit = smG(1)/smG(2)
+                aUfit = smG(3)/smG(4)
+                aL = aLfit
+                aU = aUfit
+                if (abs(aL - 1.0d0) < 1.0d-6) aL = 1.0d0
+                if (abs(aL + 1.0d0) < 1.0d-6) aL = -1.0d0
+                if (abs(aU - 1.0d0) < 1.0d-6) aU = 1.0d0
+                if (abs(aU + 1.0d0) < 1.0d-6) aU = -1.0d0
+            else
+                call MPI_Allreduce(mx, mxG, 5, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, IERR)
+            endif
+        enddo
+        if (.not. (mxG(1) > 0.0d0)) call spikeAbort('the solve-built operator is all zero or NaN')
+        ! the valid triangle is the one that agrees with the solve-built operator
+        if (mxG(2) <= mxG(3)) then
+            tri = 'lower'
+            dApp = mxG(2); dRaw = mxG(4); dOther = mxG(3); aApp = aL; aFit = aLfit
+        else
+            tri = 'upper'
+            dApp = mxG(3); dRaw = mxG(5); dOther = mxG(2); aApp = aU; aFit = aUfit
+        endif
+        if (me == 0) then
+            write(f(1),'(ES13.5)') tSym
+            write(f(2),'(ES13.5)') tNum
+            write(f(3),'(ES13.5)') s2tBuildSec
+            write(f(4),'(ES13.5)') mxG(1)
+            write(f(5),'(ES13.5)') dApp
+            write(f(6),'(ES13.5)') dApp/mxG(1)
+            write(f(7),'(ES23.15)') aApp
+            write(f(8),'(ES13.5)') dRaw/mxG(1)
+            write(f(9),'(ES13.5)') dOther/mxG(1)
+            write(*,'(A,I0,15A,I0,A,I0,7A,ES23.15)') 'EQ_S2T_SCHUR ncol=', s2tNcol, &
+                ' sym_s=', trim(adjustl(f(1))), ' num_s=', trim(adjustl(f(2))), &
+                ' solvebuild_s=', trim(adjustl(f(3))), ' maxabs_S=', trim(adjustl(f(4))), &
+                ' maxabsdiff=', trim(adjustl(f(5))), ' maxreldiff=', trim(adjustl(f(6))), &
+                ' tri=', trim(tri), ' mumps_MB_sum=', pvS, ' mumps_MB_ordinary=', pvO, &
+                ' rel_scale=', trim(adjustl(f(7))), ' maxreldiff_raw=', trim(adjustl(f(8))), &
+                ' other_tri_maxreldiff=', trim(adjustl(f(9))), ' rel_scale_fit=', aFit
+            flush(6)
+            call MatDenseRestoreArrayRead(Ssc, sa, perr)
+            CHKERRA(perr)
+            call MatFactorRestoreSchurComplement(Fs, Ssc, sst, perr)
+            CHKERRA(perr)
+        endif
+        deallocate(lo, up, cis)
+        call ISDestroy(isc, perr)
+        CHKERRA(perr)
+        call MatDestroy(Fs, perr)
+        CHKERRA(perr)
+        call MatDestroy(K2, perr)
+        CHKERRA(perr)
+    end subroutine ddS2tSchurSpike
+
+    PetscInt function spikeFree(g)
+        ! K2 index of the free dof with Amat global index g (SPIKE): rank 0's
+        ! free rows keep their index, the others move up by the fault-pair rows.
+        PetscInt, intent(in) :: g
+        spikeFree = g
+        if (g >= s2tSpikeN0) spikeFree = g + s2tNcol
+    end function spikeFree
+
+    subroutine spikeAbort(msg)
+        character (len = *), intent(in) :: msg
+        write(*,'(A,I0,A,A)') 'EQ_S2T_SCHUR: rank ', me, ': ', msg
+        flush(6)
+        call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
+    end subroutine spikeAbort
 
     subroutine ddS2tRedistribute
         ! Owner layout (rows s2tDsp(me)+1.. of count s2tCnt(me)) to the even layout

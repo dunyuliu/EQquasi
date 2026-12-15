@@ -1,7 +1,11 @@
 ! Subroutines shared by the three time loops (solveTimeLoopMUMPS, solveTimeLoopPETSc,
 ! solveTimeLoopPETScDD). Moved unchanged from solveTimeLoopMUMPS.f90 so that solvers 2
 ! and 3 do not depend on the solver-1 loop file for them.
+! Also holds the step-tail globaldat record, netCDF schedule predicates, PROGRESS line,
+! RUN SUMMARY and runInfo.json call that the loops share (refactor step 2).
 module onFaultHelpers
+character (len = *), parameter :: RUN_SUMMARY_RULE = &
+    '====================================================================='
 contains
 
 subroutine exitCriteria
@@ -255,4 +259,135 @@ subroutine initOnFaultKinematics
         endif
     enddo
 end subroutine initOnFaultKinematics
+
+! ---- Step-tail output and end-of-run summary shared by the three time loops ----
+
+subroutine recordStepGlobaldat(itStep)
+! The seven per-step history columns, identical in all three loops.
+    use globalvar
+    implicit none
+    integer (kind = 4), intent(in) :: itStep
+
+    globaldat(1,itStep) = time
+    globaldat(2,itStep) = maxSlipRate
+    globaldat(3,itStep) = totMomRate
+    globaldat(4,itStep) = totTaoRuptArea
+    globaldat(5,itStep) = totSlipRuptArea
+    globaldat(6,itStep) = totRuptArea
+    globaldat(7,itStep) = totMomRateVW
+end subroutine recordStepGlobaldat
+
+logical function isSnapshotStep(itStep)
+! netCDF disp/fault snapshot schedule; a final step always writes one.
+    use globalvar
+    implicit none
+    integer (kind = 4), intent(in) :: itStep
+
+    isSnapshotStep = mod(itStep,nt_output_stress) == 1 .or. (stoptag == 1) .or. (itStep==nstep)
+end function isSnapshotStep
+
+logical function isFinalStep(itStep)
+! The loop exits after this step (stoptag or nstep): write the restart files again.
+    use globalvar
+    implicit none
+    integer (kind = 4), intent(in) :: itStep
+
+    isFinalStep = (stoptag == 1) .or. (itStep==nstep)
+end function isFinalStep
+
+subroutine writeProgressLine(itStep, progressStartTime, kspItsPerSolve)
+! One PROGRESS line, mean-since-last-line. The caller gates it to every 100
+! steps (and to rank 0). kspItsPerSolve is absent for the direct MUMPS loop,
+! whose line has no ksp_its column. progressStartTime is advanced here.
+    use globalvar
+    implicit none
+    integer (kind = 4), intent(in) :: itStep
+    real (kind = dp), intent(inout) :: progressStartTime
+    real (kind = dp), intent(in), optional :: kspItsPerSolve
+    real (kind = dp) :: nowTime
+
+    call cpu_time(nowTime)
+    if (present(kspItsPerSolve)) then
+        write(*,'(A,I8,A,E12.5,A,E12.5,A,E12.5,A,F10.2,A,F10.4,A,F8.2)') &
+            'PROGRESS step=', itStep, ' t=', time, ' dt=', dtev1, &
+            ' Vmax=', maxSlipRate, ' wall=', nowTime - progressStartTime, &
+            ' s/step=', (nowTime - progressStartTime) / 100.0d0, &
+            ' ksp_its=', kspItsPerSolve
+    else
+        write(*,'(A,I8,A,E12.5,A,E12.5,A,E12.5,A,F10.2,A,F10.4)') &
+            'PROGRESS step=', itStep, ' t=', time, ' dt=', dtev1, &
+            ' Vmax=', maxSlipRate, ' wall=', nowTime - progressStartTime, &
+            ' s/step=', (nowTime - progressStartTime) / 100.0d0
+    endif
+    progressStartTime = nowTime
+end subroutine writeProgressLine
+
+subroutine printRunSummary(itStep, countNodes, countElems, countEqs, timeLoop, timeFactor, &
+                           blocks, avgKspIts, kspRtolIn)
+! RUN SUMMARY from the opening rule to the last common line. blocks (the
+! distributed loop's partition) and avgKspIts/kspRtolIn (PETSc loops only) are
+! absent when a loop has none. Rank 0 only. The caller prints any loop-specific
+! lines and then the closing rule (RUN_SUMMARY_RULE).
+    use globalvar
+    implicit none
+    integer (kind = 4), intent(in) :: itStep, countNodes, countElems, countEqs
+    real (kind = dp), intent(in) :: timeLoop, timeFactor
+    integer (kind = 4), intent(in), optional :: blocks(3)
+    real (kind = dp), intent(in), optional :: avgKspIts, kspRtolIn
+    integer (kind = 4) :: i
+
+    write(*,*) RUN_SUMMARY_RULE
+    write(*,*) '=                        RUN SUMMARY                                ='
+    write(*,'(X,A,40X,i7,4X,A)')     '= MPI ranks                = ', nprocs, '='
+    if (present(blocks)) write(*,'(X,A,28X,3i6,5X,A)') '= Blocks (x, y, z)         = ', blocks, '='
+    write(*,'(X,A,40X,i7,4X,A)')     '= Nodes                    = ', countNodes, '='
+    write(*,'(X,A,40X,i7,4X,A)')     '= Elements                 = ', countElems, '='
+    write(*,'(X,A,40X,i7,4X,A)')     '= Equations                = ', countEqs, '='
+    ! Per fault, with its y, not just "nftnd(1)" -- that alone hid the
+    ! belt bug: a second fault with zero nodes went unreported here
+    ! while fault 1's count printed a perfectly plausible number and
+    ! the run continued for 4240 steps regardless.
+    do i = 1, ntotft
+        write(*,'(X,A,I3,A,E13.5,A,I7,4X,A)') '= Fault ', i, ' (y = ', fltxyz(1,2,i), &
+            ' m) nodes = ', nftnd(i), '='
+    enddo
+    write(*,'(X,A,40X,i7,4X,A)')     '= Time steps completed     = ', itStep-1, '='
+    write(*,'(X,A,40X,E15.7,4X,A)')  '= Simulated time           = ', time/86400.0d0, 'days'
+    write(*,'(X,A,40X,E15.7,4X,A)')  '= Time loop                = ', timeLoop, 'seconds'
+    write(*,'(X,A,40X,E15.7,4X,A)')  '= Factorization            = ', timeFactor, 'seconds'
+    write(*,'(X,A,40X,E15.7,4X,A)')  '= Seconds per step         = ', timeLoop/max(1,itStep-1), 'seconds'
+    write(*,'(X,A,40X,E15.7,4X,A)')  '= Final max slip rate      = ', maxSlipRate, 'm/s'
+    if (present(avgKspIts)) write(*,'(X,A,40X,E15.7,4X,A)') '= Avg KSP iterations/solve = ', &
+        avgKspIts, '='
+    if (present(kspRtolIn)) write(*,'(X,A,40X,E15.7,4X,A)') '= KSP rtol                 = ', &
+        kspRtolIn, '='
+end subroutine printRunSummary
+
+subroutine writeRunMetadata(itStep, timeLoop, timeFactor, kspTypeName, pcTypeName, &
+                            kspItsMin, kspItsMean, kspItsMax)
+! runInfo.json via output_run_metadata. exit_reason is nstep_reached unless the
+! loop ended early on stoptag (itStep-1, not itStep: a stoptag exit is caught at
+! the TOP of the following iteration, before that step's body runs). The direct
+! MUMPS loop passes 'N/A', -1, 0, -1. Rank 0 only.
+    use globalvar
+    implicit none
+    integer (kind = 4), intent(in) :: itStep, kspItsMin, kspItsMax
+    real (kind = dp), intent(in) :: timeLoop, timeFactor, kspItsMean
+    character (len = *), intent(in) :: kspTypeName, pcTypeName
+
+    if (itStep-1 < nstep) then
+        call output_run_metadata(timeLoop, timeFactor, kspTypeName, pcTypeName, &
+            'stoptag', kspItsMin, kspItsMean, kspItsMax)
+    else
+        call output_run_metadata(timeLoop, timeFactor, kspTypeName, pcTypeName, &
+            'nstep_reached', kspItsMin, kspItsMean, kspItsMax)
+        ! fdc hands this cycle's state to the dynamic code as a rupture;
+        ! say plainly that it is not one (exit_reason is nstep_reached).
+        if (eqquasi_mode == 2) then
+            write(*,*) 'WARNING: eqquasi_mode 2 reached nstep without a rupture'
+            write(*,*) '         (no slip rate above exit_slip_rate); raise par.nstep.'
+        endif
+    endif
+end subroutine writeRunMetadata
+
 end module onFaultHelpers

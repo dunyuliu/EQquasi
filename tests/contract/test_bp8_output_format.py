@@ -126,7 +126,11 @@ def test_runinfo_hostname_does_not_rely_on_the_environment_alone():
 
 
 def test_run_summary_is_printed_to_the_log():
-    src = strip_fortran_comments(read("src/solveTimeLoopMUMPS.f90"))
+    # The block lives in onFaultHelpers.printRunSummary (refactor step 2); every loop calls it.
+    for loop in ("MUMPS", "PETSc", "PETScDD"):
+        assert "call printRunSummary(" in strip_fortran_comments(read(f"src/solveTimeLoop{loop}.f90")), \
+            f"solveTimeLoop{loop} must print the run summary"
+    src = strip_fortran_comments(read("src/onFaultHelpers.f90"))
     assert "RUN SUMMARY" in src, "the run should print a summary block to stdout"
     for token in ("MPI ranks", "Elements", "Seconds per step", "Time steps completed"):
         assert token in src, f"run summary should report {token}"

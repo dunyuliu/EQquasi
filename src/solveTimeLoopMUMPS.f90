@@ -228,15 +228,9 @@ subroutine solveTimeLoopMUMPS
             ! the next step size is chosen only now.
             dtev1 = max(dt,int8(dtev/dt)*dt)    
 
-            globaldat(1,it) = time
-            globaldat(2,it) = maxSlipRate
-            globaldat(3,it) = totMomRate    
-            globaldat(4,it) = totTaoRuptArea
-            globaldat(5,it) = totSlipRuptArea
-            globaldat(6,it) = totRuptArea
-            globaldat(7,it) = totMomRateVW
+            call recordStepGlobaldat(it)
             
-            if (mod(it,nt_output_stress) == 1 .or. (stoptag == 1) .or. (it==nstep)) then 
+            if (isSnapshotStep(it)) then 
                 write(proc_str,'(I5.5)') it
                 netcdf_outfile = trim(outDir)//'disp.'//trim(proc_str)//'.nc'
                 output_type = 'disp'
@@ -246,7 +240,7 @@ subroutine solveTimeLoopMUMPS
                 call netcdf_write_on_fault(netcdf_outfile)
             endif
             ! If exiting, write again the restart files.
-            if ((stoptag == 1) .or. (it==nstep)) then
+            if (isFinalStep(it)) then
                 netcdf_outfile = trim(outDir)//'disp.r.nc'
                 output_type = 'disp'
                 call netcdf_write(netcdf_outfile, output_type)
@@ -259,12 +253,7 @@ subroutine solveTimeLoopMUMPS
             ! steps, mean-since-last-line, matching solveTimeLoopPETSc.f90's
             ! PROGRESS line (no ksp_its here -- MUMPS is a direct solver).
             if (mod(it, 100) == 0) then
-                call cpu_time(endTime)
-                write(*,'(A,I8,A,E12.5,A,E12.5,A,E12.5,A,F10.2,A,F10.4)') &
-                    'PROGRESS step=', it, ' t=', time, ' dt=', dtev1, &
-                    ' Vmax=', maxSlipRate, ' wall=', endTime - progressStartTime, &
-                    ' s/step=', (endTime - progressStartTime) / 100.0d0
-                progressStartTime = endTime
+                call writeProgressLine(it, progressStartTime)
             endif
             if (checkpoint_every > 0 .and. mod(it, checkpoint_every) == 0 .and. stoptag == 0) &
                 call netcdf_write_checkpoint(it)
@@ -274,27 +263,8 @@ subroutine solveTimeLoopMUMPS
     timeUsedInComputing = endTime-startTime
     
     if (me == 0) then
-        write(*,*) '====================================================================='
-        write(*,*) '=                        RUN SUMMARY                                ='
-        write(*,'(X,A,40X,i7,4X,A)')     '= MPI ranks                = ', nprocs, '='
-        write(*,'(X,A,40X,i7,4X,A)')     '= Nodes                    = ', numnp, '='
-        write(*,'(X,A,40X,i7,4X,A)')     '= Elements                 = ', numel, '='
-        write(*,'(X,A,40X,i7,4X,A)')     '= Equations                = ', neq, '='
-        ! Per fault, with its y, not just "nftnd(1)" -- that alone hid the
-        ! belt bug: a second fault with zero nodes went unreported here
-        ! while fault 1's count printed a perfectly plausible number and
-        ! the run continued for 4240 steps regardless.
-        do i = 1, ntotft
-            write(*,'(X,A,I3,A,E13.5,A,I7,4X,A)') '= Fault ', i, ' (y = ', fltxyz(1,2,i), &
-                ' m) nodes = ', nftnd(i), '='
-        enddo
-        write(*,'(X,A,40X,i7,4X,A)')     '= Time steps completed     = ', it-1, '='
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Simulated time           = ', time/86400.0d0, 'days'
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Time loop                = ', timeUsedInComputing, 'seconds'
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Factorization            = ', timeUsedInFactorization, 'seconds'
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Seconds per step         = ', timeUsedInComputing/max(1,it-1), 'seconds'
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Final max slip rate      = ', maxSlipRate, 'm/s'
-        write(*,*) '====================================================================='
+        call printRunSummary(it, numnp, numel, neq, timeUsedInComputing, timeUsedInFactorization)
+        write(*,*) RUN_SUMMARY_RULE
         ! Owner request (enhanced log reporting): 'N/A'/-1 for MUMPS, which
         ! has no KSP concept -- the direct-solve counterpart to
         ! solveTimeLoopPETSc.f90's real kspType/pcType/iteration reporting.
@@ -302,19 +272,8 @@ subroutine solveTimeLoopMUMPS
         ! reached from ending early via exitCriteria's stoptag (it-1, not
         ! it, since a stoptag exit is caught at the TOP of the following
         ! iteration, before that step's body ever runs).
-        if (it-1 < nstep) then
-            call output_run_metadata(timeUsedInComputing, timeUsedInFactorization, &
-                'N/A', 'N/A', 'stoptag', -1, 0.0d0, -1)
-        else
-            call output_run_metadata(timeUsedInComputing, timeUsedInFactorization, &
-                'N/A', 'N/A', 'nstep_reached', -1, 0.0d0, -1)
-            ! fdc hands this cycle's state to the dynamic code as a rupture;
-            ! say plainly that it is not one (exit_reason is nstep_reached).
-            if (eqquasi_mode == 2) then
-                write(*,*) 'WARNING: eqquasi_mode 2 reached nstep without a rupture'
-                write(*,*) '         (no slip rate above exit_slip_rate); raise par.nstep.'
-            endif
-        endif
+        call writeRunMetadata(it, timeUsedInComputing, timeUsedInFactorization, &
+            'N/A', 'N/A', -1, 0.0d0, -1)
     endif
     
 end subroutine solveTimeLoopMUMPS

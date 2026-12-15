@@ -741,15 +741,9 @@ subroutine solveTimeLoopPETSc
             ! the next step size is chosen only now.
             dtev1 = max(dt,int8(dtev/dt)*dt)
 
-            globaldat(1,it) = time
-            globaldat(2,it) = maxSlipRate
-            globaldat(3,it) = totMomRate
-            globaldat(4,it) = totTaoRuptArea
-            globaldat(5,it) = totSlipRuptArea
-            globaldat(6,it) = totRuptArea
-            globaldat(7,it) = totMomRateVW
+            call recordStepGlobaldat(it)
 
-            if (mod(it,nt_output_stress) == 1 .or. (stoptag == 1) .or. (it==nstep)) then
+            if (isSnapshotStep(it)) then
                 write(proc_str,'(I5.5)') it
                 netcdf_outfile = trim(outDir)//'disp.'//trim(proc_str)//'.nc'
                 output_type = 'disp'
@@ -759,7 +753,7 @@ subroutine solveTimeLoopPETSc
                 call netcdf_write_on_fault(netcdf_outfile)
             endif
             ! If exiting, write again the restart files.
-            if ((stoptag == 1) .or. (it==nstep)) then
+            if (isFinalStep(it)) then
                 netcdf_outfile = trim(outDir)//'disp.r.nc'
                 output_type = 'disp'
                 call netcdf_write(netcdf_outfile, output_type)
@@ -774,14 +768,9 @@ subroutine solveTimeLoopPETSc
             ! it reflects recent cost, not a running average diluted by
             ! the first (cold-start) step.
             if (mod(it, 100) == 0) then
-                call cpu_time(endTime)
-                write(*,'(A,I8,A,E12.5,A,E12.5,A,E12.5,A,F10.2,A,F10.4,A,F8.2)') &
-                    'PROGRESS step=', it, ' t=', time, ' dt=', dtev1, &
-                    ' Vmax=', maxSlipRate, ' wall=', endTime - progressStartTime, &
-                    ' s/step=', (endTime - progressStartTime) / 100.0d0, &
-                    ' ksp_its=', dble(totalKSPIts - itsAtLastProgress) / &
-                        dble(max(1, nKSPSolves - solvesAtLastProgress))
-                progressStartTime = endTime
+                call writeProgressLine(it, progressStartTime, &
+                    dble(totalKSPIts - itsAtLastProgress) / &
+                        dble(max(1, nKSPSolves - solvesAtLastProgress)))
                 itsAtLastProgress = totalKSPIts
                 solvesAtLastProgress = nKSPSolves
             endif
@@ -793,46 +782,16 @@ subroutine solveTimeLoopPETSc
     timeUsedInComputing = endTime-startTime
 
     if (me == 0) then
-        write(*,*) '====================================================================='
-        write(*,*) '=                        RUN SUMMARY                                ='
-        write(*,'(X,A,40X,i7,4X,A)')     '= MPI ranks                = ', nprocs, '='
-        write(*,'(X,A,40X,i7,4X,A)')     '= Nodes                    = ', numnp, '='
-        write(*,'(X,A,40X,i7,4X,A)')     '= Elements                 = ', numel, '='
-        write(*,'(X,A,40X,i7,4X,A)')     '= Equations                = ', neq, '='
-        do i = 1, ntotft
-            write(*,'(X,A,I3,A,E13.5,A,I7,4X,A)') '= Fault ', i, ' (y = ', fltxyz(1,2,i), &
-                ' m) nodes = ', nftnd(i), '='
-        enddo
-        write(*,'(X,A,40X,i7,4X,A)')     '= Time steps completed     = ', it-1, '='
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Simulated time           = ', time/86400.0d0, 'days'
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Time loop                = ', timeUsedInComputing, 'seconds'
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Factorization            = ', timeUsedInFactorization, 'seconds'
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Seconds per step         = ', timeUsedInComputing/max(1,it-1), 'seconds'
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Final max slip rate      = ', maxSlipRate, 'm/s'
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Avg KSP iterations/solve = ', &
-            dble(totalKSPIts)/dble(max(1,nKSPSolves)), '='
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= KSP rtol                 = ', &
-            kspRtol, '='
-        write(*,*) '====================================================================='
+        call printRunSummary(it, numnp, numel, neq, timeUsedInComputing, timeUsedInFactorization, &
+            avgKspIts = dble(totalKSPIts)/dble(max(1,nKSPSolves)), kspRtolIn = kspRtol)
+        write(*,*) RUN_SUMMARY_RULE
         ! Owner request (enhanced log reporting): real KSP/PC type names
         ! (set from the verified whitelist booleans above) and min/mean/max
         ! iteration counts, not just the average. exit_reason mirrors
         ! solveTimeLoopMUMPS.f90's logic (it-1 < nstep => stoptag).
-        if (it-1 < nstep) then
-            call output_run_metadata(timeUsedInComputing, timeUsedInFactorization, &
-                kspTypeStr, pcTypeStr, 'stoptag', minKSPIts, &
-                dble(totalKSPIts)/dble(max(1,nKSPSolves)), maxKSPIts)
-        else
-            call output_run_metadata(timeUsedInComputing, timeUsedInFactorization, &
-                kspTypeStr, pcTypeStr, 'nstep_reached', minKSPIts, &
-                dble(totalKSPIts)/dble(max(1,nKSPSolves)), maxKSPIts)
-            ! fdc hands this cycle's state to the dynamic code as a rupture;
-            ! say plainly that it is not one (exit_reason is nstep_reached).
-            if (eqquasi_mode == 2) then
-                write(*,*) 'WARNING: eqquasi_mode 2 reached nstep without a rupture'
-                write(*,*) '         (no slip rate above exit_slip_rate); raise par.nstep.'
-            endif
-        endif
+        call writeRunMetadata(it, timeUsedInComputing, timeUsedInFactorization, &
+            kspTypeStr, pcTypeStr, minKSPIts, &
+            dble(totalKSPIts)/dble(max(1,nKSPSolves)), maxKSPIts)
     endif
 
     ! Row 8c: Amat/bvec/xvec/ksp are PETSC_COMM_WORLD objects now, so their

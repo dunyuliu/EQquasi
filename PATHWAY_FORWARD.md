@@ -1860,3 +1860,25 @@ Authority read: the 2026-12-02 delegation (decide, record, land gated PRs one at
 - Owner decisions:
   1. Measuring the Schur build on the wide BP8 box (estimated peak 350 to 400 GB of this host's 1,007 GB for about 15 minutes, on a host that memory exhaustion froze twice): A) run it here only after the mid-size run confirms the memory ratio, alone on the host and sized first (recommended); B) run it on Vista instead (a few SU of the 137 left); C) do not measure the wide box. Nothing about the wide box runs before the owner answers.
 - Running: nothing. Open work pull requests: none.
+
+### Row 1, refactor step 2 (2026-12-15)
+
+- Landed (when merged): pull request 377, v1.27.1. The step-tail `globaldat` lines, the netCDF schedule conditions, the PROGRESS line, the RUN SUMMARY body and the run-metadata/exit-reason/WARNING logic are shared by the three time loops as routines in `src/onFaultHelpers.f90` (no new file; makefile unchanged; no PETSc symbol, links without PETSc). The native MUMPS loop keeps its own PROGRESS and summary format through optional arguments. Two source-text tests (`test_bp8_output_format.py`, `test_io_contracts.py`) now read the new location of the same checks. No parameter, default or reference changed.
+- Names chosen under the 2026-12-02 delegation, all in `onFaultHelpers`: `recordStepGlobaldat`, `isSnapshotStep`, `isFinalStep`, `writeProgressLine`, `printRunSummary`, `writeRunMetadata`, `RUN_SUMMARY_RULE`; dummy arguments `countNodes`, `countElems`, `countEqs` (Fortran is case-insensitive, `nEq` clashed with `neq`). Options not taken: one routine returning both schedule flags; a writer callback (the distributed loop's writer is a contained procedure); one routine including the closing rule. Reason: plain predicates, formats not unified. Undo per name: inline its body at the call sites and delete it.
+- Baseline retaken at v1.27.0: `runs/20261214_refactor_step2/base/` (20 runs, all rc 0), binary `bin_baseline/eqquasi-1.27.0` md5 40a0071234d7dbee97f79a31b47fa392 (built from 044b343, conda-linux, machine cotopaxi, load 4 to 9 from other users, versions in `versions.txt`, `base/provenance.txt`). Cases: bp5, bp1002 zone 2500, bp7 a.10, bp8 gs.10 solver 3 at 1 and 4 ranks (4 ranks twice); solver 4 on bp5 and bp7 at 1 rank; solver 4 with `par.time_integrator = 2` on bp5; solver 1 with `par.checkpoint_every = 50` (nstep 101); solvers 1 and 2 on bp5. Per-run wall cap `timeout 900` in `drive.sh`. New binary md5 ce382b0ba25e071ec5522c93268609e9 in `bin_new/`, results in `new/`.
+- Gate (all in `runs/20261214_refactor_step2/`):
+
+| Gate | Result |
+|---|---|
+| 1 rank, result/cycle0 files, 10 cases (`np1_identity.txt`) | 346 files: 326 byte-identical, 20 identical except the `# version=` / `# code_version=` header lines, 0 differing (`runInfo.json` excluded) |
+| 1 rank, stdout (`stdout_strict.txt`) | with time, RSS, version and EQ_S2T_PROG lines removed: 6 of 10 cases identical; the other 4 differ only in time values (solver 1 ELAPSED TIME lines, solver 4 `EQ_S2T built sec` and PROGRESS wall), read |
+| 4 ranks, 1e-9 comparator against the baseline (`compare_1e-9.txt`) | 4 cases, 0 failing files, 0 new-only failures; bp8 gs shows 12 files byte-different beyond baseline noise, all inside 1e-9 |
+| bp8 np1 byte differences | 20 files differ only in the version header; baseline a equals baseline b, new a equals new b |
+| Fast tier | 482 passed, 0 skipped (agent worktree, retargeted tests) |
+| Local `-m e2e_fast` (`e2e_fast.log`) | 141 passed, 1 failed, 0 skipped; the failure is `test_install_script_produces_a_working_binary` with MACHINE unset (defaults to ubuntu, no `dmumps_struc.h` on this host); rerun with `MACHINE=conda-linux`: passed (`e2e_install_rerun.log`). Gold comparison is through the gold-reading e2e_fast cases; no separate run |
+| Code audit of the PR diff (rule 3b) | verdict none (read-only, 4 checks: argument-by-argument equivalence, shadowing, unexercised paths, links without PETSc); one advisory: 64-bit PETSc index builds now fail to compile instead of passing mismatched types |
+| CI | green on the head at merge (run id in the merge comment) |
+
+- Performance before and after (`metrics_compare.txt`, shared host, one run each unless noted; MEASURED, not a quiet-box timing): solver 3, 1 rank, s/step ratio new over base 0.974 (bp5), 0.975 (bp1002), 0.978 (bp7), 1.000 (bp8, second run); 4 ranks 0.86 to 1.09, inside the baseline's own a-to-b spread (4 to 9 %); solver 4 first run 1.04 to 1.16, reruns 0.99 (bp7) and 0.99 (RK45 bp5); solvers 1 and 2 1.03 to 1.05. Factorization seconds within 5 %. Peak RSS (largest rank) within 4 % (bp5 4 ranks 760.8 to 790.3 MB first run, 757.1 to 758.5 on the b pair). RSS for solvers 1 and 2 is not printed in their logs: NOT RUN.
+- NOT RUN: a quiet-host timing; 1-rank b repeats for all cases (bp8 only); stoptag and `eqquasi_mode == 2` exit paths (read by the audit, not run).
+- Next: step 3, first sub-pull request, the output writers (one pull request per concern, the 2026-12-14 order). Running: nothing. Open work pull requests: this one until merged.

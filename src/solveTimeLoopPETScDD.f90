@@ -364,6 +364,165 @@ end subroutine ddProfLines
 
 end module ddOutputWriters
 
+! Slip-to-traction operator procedures of the distributed time loop (par.solver = 4),
+! module procedures since refactor step 3b: the ones that call no procedure of
+! solveTimeLoopPETScDD (ddS2tSetState, ddS2tBuild, ddS2tApply, ddS2tStations call
+! ddFlt* / ddBound*, which are still contained there). Each names the globalvar
+! entities it uses (use ... only) and takes what the loop owns as arguments.
+! None uses PETSc.
+module ddS2tOperator
+contains
+
+function ddS2tW(code)
+    ! Prescribed far-field velocity of a constrained dof, the same
+    ! code table as ddBoundLoad.
+    use globalvar, only: dp, far_load_rate, far_norm_load_vel
+    implicit none
+    real (kind = dp) :: ddS2tW
+    integer (kind = 4), intent(in) :: code
+    if (code == -2) then
+        ddS2tW = -far_load_rate
+    elseif (code == -3) then
+        ddS2tW = far_load_rate
+    elseif (code == -21) then
+        ddS2tW = -far_norm_load_vel
+    elseif (code == -31) then
+        ddS2tW = far_norm_load_vel
+    else
+        ddS2tW = 0.0d0
+    endif
+end function ddS2tW
+
+subroutine ddS2tRhs(nBE, beEl, beIdx, beEs, rloc, ntag, elemu)
+    ! The right-hand side of ddBoundLoad from the current constmp
+    ! (second half of ddBoundLoad, unchanged).
+    use globalvar, only: dp, nen, ndof, nee, ien, constmp
+    implicit none
+    integer (kind = 4), intent(in) :: nBE, beEl(:), beIdx(:,:)
+    real (kind = dp), intent(in) :: beEs(:,:,:)
+    real (kind = dp), intent(out) :: rloc(:)
+    integer (kind = 4), intent(out) :: ntag
+    real (kind = dp), intent(inout) :: elemu(nee)
+    integer (kind = 4) :: ii, jj, nn, b
+    rloc = 0.0d0
+    do b = 1, nBE
+        ntag = 0
+        do ii = 1, nen
+            nn = ien(ii,beEl(b))
+            do jj = 1, ndof
+                ntag = ntag + 1
+                elemu(ntag) = constmp(jj,nn)
+            enddo
+        enddo
+        do jj = 1, nee
+            if (beIdx(jj,b) == 0) then
+                do ii = 1, nee
+                    if (beIdx(ii,b) > 0) then
+                        rloc(beIdx(ii,b)) = rloc(beIdx(ii,b)) - beEs(ii,jj,b)*elemu(jj)
+                    endif
+                enddo
+            endif
+        enddo
+    enddo
+end subroutine ddS2tRhs
+
+subroutine ddS2tRedistribute(s2tNcol, s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tS, s2tC, s2tY, s2tYall)
+    ! Owner layout (rows s2tDsp(me)+1.. of count s2tCnt(me)) to the even layout
+    ! (rank r: rows ncol*r/nprocs+1 .. ncol*(r+1)/nprocs). Both are contiguous
+    ! partitions of the same global row order, so every rank sends a contiguous
+    ! row block to each overlapping rank; columns go in chunks of cb.
+    use globalvar, only: dp, me, nprocs, IERR
+    use mpi
+    implicit none
+    integer (kind = 4), intent(in) :: s2tNcol, s2tCnt(0:nprocs-1), s2tDsp(0:nprocs-1)
+    integer (kind = 4), allocatable, intent(inout) :: s2tCntB(:), s2tDspB(:)
+    integer (kind = 4), intent(out) :: s2tNrB
+    real (kind = dp), allocatable, intent(inout) :: s2tS(:,:), s2tC(:), s2tY(:), s2tYall(:)
+    integer (kind = 4), parameter :: cb = 64
+    integer (kind = 4) :: r, c0, nc, k, nrOld, o, lo, hi
+    integer (kind = 4), allocatable :: sc(:), sd(:), rc(:), rd(:)
+    real (kind = dp), allocatable :: sb(:), rb(:), Sn(:,:), Cn(:)
+    real (kind = dp), allocatable :: cfull(:)
+    nrOld = s2tCnt(me)
+    allocate(s2tCntB(0:nprocs-1), s2tDspB(0:nprocs-1))
+    do r = 0, nprocs-1
+        s2tDspB(r) = int((int(s2tNcol,8)*r)/nprocs, 4)
+        s2tCntB(r) = int((int(s2tNcol,8)*(r+1))/nprocs, 4) - s2tDspB(r)
+    enddo
+    s2tNrB = s2tCntB(me)
+    allocate(sc(0:nprocs-1), sd(0:nprocs-1), rc(0:nprocs-1), rd(0:nprocs-1))
+    ! rows I send to r: overlap of my old block with r's new block; rows I
+    ! receive from r: overlap of r's old block with my new block
+    do r = 0, nprocs-1
+        lo = max(s2tDsp(me), s2tDspB(r))
+        hi = min(s2tDsp(me)+s2tCnt(me), s2tDspB(r)+s2tCntB(r))
+        sc(r) = max(0, hi-lo)
+        lo = max(s2tDsp(r), s2tDspB(me))
+        hi = min(s2tDsp(r)+s2tCnt(r), s2tDspB(me)+s2tCntB(me))
+        rc(r) = max(0, hi-lo)
+    enddo
+    allocate(Sn(max(1,s2tNrB), s2tNcol), Cn(max(1,s2tNrB)), stat = k)
+    if (k /= 0) then
+        write(*,'(A,I0,A,I0,A,I0,A,F0.2,A)') 'EQ_S2T: rank ', me, ' cannot allocate the redistributed operator block: ', &
+            max(1,s2tNrB), ' rows x ', s2tNcol, ' columns = ', 8.0d0*dble(max(1,s2tNrB))*dble(s2tNcol)/1.0d9, &
+            ' GB (the old and the new layout are held together while rows move)'
+        flush(6)
+        call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
+    endif
+    allocate(sb(max(1,sum(sc))*cb), rb(max(1,sum(rc))*cb))
+    do c0 = 1, s2tNcol, cb
+        nc = min(cb, s2tNcol-c0+1)
+        o = 0
+        do r = 0, nprocs-1
+            sd(r) = o
+            lo = max(s2tDsp(me), s2tDspB(r))
+            if (sc(r) > 0) then
+                do k = 1, nc
+                    sb(o+1:o+sc(r)) = s2tS(lo-s2tDsp(me)+1:lo-s2tDsp(me)+sc(r), c0+k-1)
+                    o = o + sc(r)
+                enddo
+            endif
+        enddo
+        o = 0
+        do r = 0, nprocs-1
+            rd(r) = o
+            o = o + rc(r)*nc
+        enddo
+        call ddS2tA2A(sb, sc*nc, sd, rb, rc*nc, rd)
+        do r = 0, nprocs-1
+            if (rc(r) > 0) then
+                lo = max(s2tDsp(r), s2tDspB(me))
+                o = rd(r)
+                do k = 1, nc
+                    Sn(lo-s2tDspB(me)+1:lo-s2tDspB(me)+rc(r), c0+k-1) = rb(o+1:o+rc(r))
+                    o = o + rc(r)
+                enddo
+            endif
+        enddo
+    enddo
+    ! the far-field column: gather whole, slice (s2tNcol doubles)
+    allocate(cfull(s2tNcol))
+    call MPI_Allgatherv(s2tC, nrOld, MPI_DOUBLE_PRECISION, cfull, s2tCnt, s2tDsp, &
+        MPI_DOUBLE_PRECISION, MPI_COMM_WORLD, IERR)
+    if (s2tNrB > 0) Cn(1:s2tNrB) = cfull(s2tDspB(me)+1:s2tDspB(me)+s2tNrB)
+    call move_alloc(Sn, s2tS)
+    call move_alloc(Cn, s2tC)
+    allocate(s2tY(max(1,s2tNrB)), s2tYall(s2tNcol))
+    s2tY = 0.0d0
+end subroutine ddS2tRedistribute
+
+subroutine ddS2tA2A(sb, sc, sd, rb, rc, rd)
+    use globalvar, only: dp, nprocs, IERR
+    use mpi
+    implicit none
+    real (kind = dp), intent(in) :: sb(*)
+    real (kind = dp), intent(inout) :: rb(*)
+    integer (kind = 4), intent(in) :: sc(0:nprocs-1), sd(0:nprocs-1), rc(0:nprocs-1), rd(0:nprocs-1)
+    call MPI_Alltoallv(sb, sc, sd, MPI_DOUBLE_PRECISION, rb, rc, rd, MPI_DOUBLE_PRECISION, MPI_COMM_WORLD, IERR)
+end subroutine ddS2tA2A
+
+end module ddS2tOperator
+
 
 subroutine solveTimeLoopPETScDD
 ! Distributed-ownership time loop, par.solver = 3 (PATHWAY_FORWARD row 1,
@@ -408,7 +567,8 @@ subroutine solveTimeLoopPETScDD
 !     holds (MPI_Allreduce above); rank 0 writes them.
 ! The writers named above (ddColsToFile, ddWriteNodal, ddWriteMeshFiles,
 ! ddIOCheck, ddTextRecords, ddProfSetup, ddWriteProf, ddWriteCplot, ddProfLines)
-! are module procedures of ddOutputWriters at the top of this file.
+! are module procedures of ddOutputWriters at the top of this file; ddS2tW, ddS2tRhs,
+! ddS2tRedistribute and ddS2tA2A (par.solver = 4) are those of ddS2tOperator.
 !
 ! Numbering. A grid point is owned by the block of the cell it is the lower
 ! corner of. Equations are contiguous per rank, in the rank's own node order;
@@ -437,6 +597,7 @@ subroutine solveTimeLoopPETScDD
     use globalvar, gv_mat => mat
     use onFaultHelpers
     use ddOutputWriters
+    use ddS2tOperator
     use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
     implicit none
 
@@ -1513,49 +1674,6 @@ contains
         call ddFltReverse(consf)
     end subroutine ddBoundFtKu
 
-    real (kind = dp) function ddS2tW(code)
-        ! Prescribed far-field velocity of a constrained dof, the same
-        ! code table as ddBoundLoad.
-        integer (kind = 4), intent(in) :: code
-        if (code == -2) then
-            ddS2tW = -far_load_rate
-        elseif (code == -3) then
-            ddS2tW = far_load_rate
-        elseif (code == -21) then
-            ddS2tW = -far_norm_load_vel
-        elseif (code == -31) then
-            ddS2tW = far_norm_load_vel
-        else
-            ddS2tW = 0.0d0
-        endif
-    end function ddS2tW
-
-    subroutine ddS2tRhs
-        ! The right-hand side of ddBoundLoad from the current constmp
-        ! (second half of ddBoundLoad, unchanged).
-        integer (kind = 4) :: ii, jj, nn, b
-        rloc = 0.0d0
-        do b = 1, nBE
-            ntag = 0
-            do ii = 1, nen
-                nn = ien(ii,beEl(b))
-                do jj = 1, ndof
-                    ntag = ntag + 1
-                    elemu(ntag) = constmp(jj,nn)
-                enddo
-            enddo
-            do jj = 1, nee
-                if (beIdx(jj,b) == 0) then
-                    do ii = 1, nee
-                        if (beIdx(ii,b) > 0) then
-                            rloc(beIdx(ii,b)) = rloc(beIdx(ii,b)) - beEs(ii,jj,b)*elemu(jj)
-                        endif
-                    enddo
-                endif
-            enddo
-        enddo
-    end subroutine ddS2tRhs
-
     subroutine ddS2tSetState(gc)
         ! constmp = unit fault-pair dof gc (0-based, global pair order),
         ! or the far-field velocity pattern when gc == s2tNcol, or zero.
@@ -1665,7 +1783,7 @@ contains
             do kk = 1, nbat0
                 gc = (ibat-1)*nbat0 + kk - 1
                 call ddS2tSetState(gc)
-                call ddS2tRhs
+                call ddS2tRhs(nBE, beEl, beIdx, beEs, rloc, ntag, elemu)
                 call VecZeroEntries(bvec, perr)
                 CHKERRA(perr)
                 call VecSetValuesLocal(bvec, pnLoc, allLoc, rloc, ADD_VALUES, perr)
@@ -1817,96 +1935,11 @@ contains
         ! The build solves leave the last column in uloc; step 1 takes its
         ! velocity from uloc - uprev, which must start from zero as in the exact path.
         uloc = 0.0d0
-        call ddS2tRedistribute
+        call ddS2tRedistribute(s2tNcol, s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tS, s2tC, s2tY, s2tYall)
         s2tBuildSec = MPI_Wtime() - t0
         if (me == 0) write(*,'(A,ES13.5,2I8)') 'EQ_S2T built sec ncol nbat ', s2tBuildSec, s2tNcol, nbat
         flush(6)
     end subroutine ddS2tBuild
-
-    subroutine ddS2tRedistribute
-        ! Owner layout (rows s2tDsp(me)+1.. of count s2tCnt(me)) to the even layout
-        ! (rank r: rows ncol*r/nprocs+1 .. ncol*(r+1)/nprocs). Both are contiguous
-        ! partitions of the same global row order, so every rank sends a contiguous
-        ! row block to each overlapping rank; columns go in chunks of cb.
-        integer (kind = 4), parameter :: cb = 64
-        integer (kind = 4) :: r, c0, nc, k, nrOld, o, lo, hi
-        integer (kind = 4), allocatable :: sc(:), sd(:), rc(:), rd(:)
-        real (kind = dp), allocatable :: sb(:), rb(:), Sn(:,:), Cn(:)
-        real (kind = dp), allocatable :: cfull(:)
-        nrOld = s2tCnt(me)
-        allocate(s2tCntB(0:nprocs-1), s2tDspB(0:nprocs-1))
-        do r = 0, nprocs-1
-            s2tDspB(r) = int((int(s2tNcol,8)*r)/nprocs, 4)
-            s2tCntB(r) = int((int(s2tNcol,8)*(r+1))/nprocs, 4) - s2tDspB(r)
-        enddo
-        s2tNrB = s2tCntB(me)
-        allocate(sc(0:nprocs-1), sd(0:nprocs-1), rc(0:nprocs-1), rd(0:nprocs-1))
-        ! rows I send to r: overlap of my old block with r's new block; rows I
-        ! receive from r: overlap of r's old block with my new block
-        do r = 0, nprocs-1
-            lo = max(s2tDsp(me), s2tDspB(r))
-            hi = min(s2tDsp(me)+s2tCnt(me), s2tDspB(r)+s2tCntB(r))
-            sc(r) = max(0, hi-lo)
-            lo = max(s2tDsp(r), s2tDspB(me))
-            hi = min(s2tDsp(r)+s2tCnt(r), s2tDspB(me)+s2tCntB(me))
-            rc(r) = max(0, hi-lo)
-        enddo
-        allocate(Sn(max(1,s2tNrB), s2tNcol), Cn(max(1,s2tNrB)), stat = k)
-        if (k /= 0) then
-            write(*,'(A,I0,A,I0,A,I0,A,F0.2,A)') 'EQ_S2T: rank ', me, ' cannot allocate the redistributed operator block: ', &
-                max(1,s2tNrB), ' rows x ', s2tNcol, ' columns = ', 8.0d0*dble(max(1,s2tNrB))*dble(s2tNcol)/1.0d9, &
-                ' GB (the old and the new layout are held together while rows move)'
-            flush(6)
-            call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
-        endif
-        allocate(sb(max(1,sum(sc))*cb), rb(max(1,sum(rc))*cb))
-        do c0 = 1, s2tNcol, cb
-            nc = min(cb, s2tNcol-c0+1)
-            o = 0
-            do r = 0, nprocs-1
-                sd(r) = o
-                lo = max(s2tDsp(me), s2tDspB(r))
-                if (sc(r) > 0) then
-                    do k = 1, nc
-                        sb(o+1:o+sc(r)) = s2tS(lo-s2tDsp(me)+1:lo-s2tDsp(me)+sc(r), c0+k-1)
-                        o = o + sc(r)
-                    enddo
-                endif
-            enddo
-            o = 0
-            do r = 0, nprocs-1
-                rd(r) = o
-                o = o + rc(r)*nc
-            enddo
-            call ddS2tA2A(sb, sc*nc, sd, rb, rc*nc, rd)
-            do r = 0, nprocs-1
-                if (rc(r) > 0) then
-                    lo = max(s2tDsp(r), s2tDspB(me))
-                    o = rd(r)
-                    do k = 1, nc
-                        Sn(lo-s2tDspB(me)+1:lo-s2tDspB(me)+rc(r), c0+k-1) = rb(o+1:o+rc(r))
-                        o = o + rc(r)
-                    enddo
-                endif
-            enddo
-        enddo
-        ! the far-field column: gather whole, slice (s2tNcol doubles)
-        allocate(cfull(s2tNcol))
-        call MPI_Allgatherv(s2tC, nrOld, MPI_DOUBLE_PRECISION, cfull, s2tCnt, s2tDsp, &
-            MPI_DOUBLE_PRECISION, MPI_COMM_WORLD, IERR)
-        if (s2tNrB > 0) Cn(1:s2tNrB) = cfull(s2tDspB(me)+1:s2tDspB(me)+s2tNrB)
-        call move_alloc(Sn, s2tS)
-        call move_alloc(Cn, s2tC)
-        allocate(s2tY(max(1,s2tNrB)), s2tYall(s2tNcol))
-        s2tY = 0.0d0
-    end subroutine ddS2tRedistribute
-
-    subroutine ddS2tA2A(sb, sc, sd, rb, rc, rd)
-        real (kind = dp), intent(in) :: sb(*)
-        real (kind = dp), intent(inout) :: rb(*)
-        integer (kind = 4), intent(in) :: sc(0:nprocs-1), sd(0:nprocs-1), rc(0:nprocs-1), rd(0:nprocs-1)
-        call MPI_Alltoallv(sb, sc, sd, MPI_DOUBLE_PRECISION, rb, rc, rd, MPI_DOUBLE_PRECISION, MPI_COMM_WORLD, IERR)
-    end subroutine ddS2tA2A
 
     subroutine ddS2tApply
         ! consf at the owned fault pairs = S g + alpha c, g the constmp
@@ -2484,7 +2517,7 @@ contains
                     constmp(:,nn) = cons(:,nn)
                 endif
             enddo
-            call ddS2tRhs
+            call ddS2tRhs(nBE, beEl, beIdx, beEs, rloc, ntag, elemu)
             call VecZeroEntries(bvec, perr)
             CHKERRA(perr)
             call VecSetValuesLocal(bvec, pnLoc, allLoc, rloc, ADD_VALUES, perr)

@@ -1,3 +1,369 @@
+! Output writers of the distributed time loop (par.solver = 3), module procedures
+! since refactor step 3a: each names the globalvar entities it uses (use ... only)
+! and takes what the loop owns as arguments. None uses PETSc.
+module ddOutputWriters
+contains
+
+subroutine ddColsToFile(fname, vname, idname, m, n, gi, gv)
+    ! Columns gi(1:n) of the m-row variable vname of the netCDF file fname,
+    ! and the same entries of its index variable idname, from every rank.
+    ! gi are whole-mesh numbers, increasing. Rank 0 has written the file's
+    ! header (netcdf_write); it takes one rank's columns at a time and
+    ! writes each run of consecutive numbers, so it never holds more than
+    ! one rank's part. Integers travel as doubles, which is exact.
+    use globalvar, only: dp, me, nprocs, IERR, lastNcPath
+    use mpi
+    use netcdf
+    implicit none
+    character (len = *), intent(in) :: fname, vname, idname
+    integer (kind = 4), intent(in) :: m, n, gi(n)
+    real (kind = dp), intent(in) :: gv(m,n)
+    integer (kind = 4), allocatable :: ri(:)
+    real (kind = dp), allocatable :: rv(:,:)
+    integer (kind = 4) :: ncid, vid, iid, rr, q1, q2, cnt(1)
+    cnt(1) = n
+    if (me /= 0) then
+        call MPI_Send(cnt, 1, MPI_INTEGER, 0, 71, MPI_COMM_WORLD, IERR)
+        call MPI_Send(gi, n, MPI_INTEGER, 0, 72, MPI_COMM_WORLD, IERR)
+        call MPI_Send(gv, m*n, MPI_DOUBLE_PRECISION, 0, 73, MPI_COMM_WORLD, IERR)
+        return
+    endif
+    lastNcPath = fname
+    call check(nf90_open(trim(fname), NF90_WRITE, ncid))
+    call check(nf90_inq_varid(ncid, vname, vid))
+    call check(nf90_inq_varid(ncid, idname, iid))
+    do rr = 0, nprocs-1
+        if (rr == 0) then
+            allocate(ri(n), rv(m,n))
+            ri = gi
+            rv = gv
+        else
+            call MPI_Recv(cnt, 1, MPI_INTEGER, rr, 71, MPI_COMM_WORLD, MPI_STATUS_IGNORE, IERR)
+            allocate(ri(cnt(1)), rv(m,cnt(1)))
+            call MPI_Recv(ri, cnt(1), MPI_INTEGER, rr, 72, MPI_COMM_WORLD, MPI_STATUS_IGNORE, IERR)
+            call MPI_Recv(rv, m*cnt(1), MPI_DOUBLE_PRECISION, rr, 73, MPI_COMM_WORLD, &
+                MPI_STATUS_IGNORE, IERR)
+        endif
+        q1 = 1
+        do while (q1 <= cnt(1))
+            q2 = q1
+            do while (q2 < cnt(1))
+                if (ri(q2+1) /= ri(q2) + 1) exit
+                q2 = q2 + 1
+            enddo
+            call check(nf90_put_var(ncid, vid, rv(:,q1:q2), start = (/ 1, ri(q1) /), &
+                count = (/ m, q2-q1+1 /)))
+            call check(nf90_put_var(ncid, iid, ri(q1:q2), start = (/ ri(q1) /), &
+                count = (/ q2-q1+1 /)))
+            q1 = q2 + 1
+        enddo
+        deallocate(ri, rv)
+    enddo
+    call check(nf90_close(ncid))
+end subroutine ddColsToFile
+
+subroutine ddWriteNodal(fname, ftype, vname, a, nodeOwner, gnode, nOwnNodes)
+    ! A whole-mesh nodal file, netcdf_write's 'coor' or 'disp': the header
+    ! from rank 0, then every rank's own nodes.
+    use globalvar, only: dp, me, numnp, ddGlobal, ndof
+    implicit none
+    character (len = 50) :: fname, ftype
+    character (len = *), intent(in) :: vname
+    real (kind = dp), intent(in) :: a(:,:)
+    integer (kind = 4), intent(in) :: nodeOwner(:), gnode(:), nOwnNodes
+    integer (kind = 4), allocatable :: gi(:)
+    real (kind = dp), allocatable :: gv(:,:)
+    integer (kind = 4) :: nn, q, keep
+    if (me == 0) then
+        keep = numnp
+        numnp = ddGlobal(1)
+        call netcdf_write(fname, ftype)
+        numnp = keep
+    endif
+    allocate(gi(nOwnNodes), gv(ndof,nOwnNodes))
+    q = 0
+    do nn = 1, numnp
+        if (nodeOwner(nn) == me) then
+            q = q + 1
+            gi(q) = gnode(nn)
+            gv(:,q) = a(:,nn)
+        endif
+    enddo
+    call ddColsToFile(fname, vname, 'node_id', ndof, nOwnNodes, gi, gv)
+    deallocate(gi, gv)
+end subroutine ddWriteNodal
+
+subroutine ddWriteMeshFiles(nodeOwner, gnode, nOwnNodes)
+    ! eqquasi.mesh.{coor,ien,nsmp}.nc in whole-mesh numbering, as solvers
+    ! 1 and 2 write them from checkAndReport. Each rank sends its own
+    ! nodes, elements and fault-1 pairs.
+    use globalvar, only: dp, me, outDir, x, numel, ddGlobal, ddBox, nzt, nyt, nen, ien, &
+        nftnd, nftmx, fltMine, nsmp
+    implicit none
+    integer (kind = 4), intent(in) :: nodeOwner(:), gnode(:), nOwnNodes
+    integer (kind = 4), allocatable :: gi(:)
+    real (kind = dp), allocatable :: gv(:,:)
+    integer (kind = 4) :: jx, jy, jz, ee, kk, ii, q, keep
+    character (len = 50) :: fname, ftype
+
+    fname = trim(outDir)//'eqquasi.mesh.coor.nc'
+    ftype = 'coor'
+    call ddWriteNodal(fname, ftype, 'coordinates', x, nodeOwner, gnode, nOwnNodes)
+
+    ! Elements: whole-mesh element number, and its eight whole-mesh nodes.
+    fname = trim(outDir)//'eqquasi.mesh.ien.nc'
+    ftype = 'ien'
+    if (me == 0) then
+        keep = numel
+        numel = ddGlobal(2)
+        call netcdf_write(fname, ftype)
+        numel = keep
+    endif
+    allocate(gi(numel), gv(nen,numel))
+    ee = 0
+    do jx = ddBox(1,1)+1, ddBox(2,1)
+        do jz = ddBox(1,3)+1, ddBox(2,3)
+            do jy = ddBox(1,2)+1, ddBox(2,2)
+                ee = ee + 1
+                gi(ee) = ((jx-2)*(nzt-1) + (jz-2))*(nyt-1) + jy - 1
+                do kk = 1, nen
+                    gv(kk,ee) = gnode(ien(kk,ee))
+                enddo
+            enddo
+        enddo
+    enddo
+    call ddColsToFile(fname, 'node_id', 'element_id', nen, numel, gi, gv)
+    deallocate(gi, gv)
+
+    ! Split-node pairs of fault 1 (all netcdf_write stores): whole-mesh
+    ! node numbers from each pair's owner. The file has nftmx columns;
+    ! rank 0 writes zero past the fault's last node.
+    fname = trim(outDir)//'eqquasi.mesh.nsmp.nc'
+    ftype = 'nsmp'
+    if (me == 0) call netcdf_write(fname, ftype)
+    q = count(fltMine(1:nftnd(1),1))
+    if (me == 0) q = q + nftmx - nftnd(1)
+    allocate(gi(q), gv(2,q))
+    gv = 0.0d0
+    q = 0
+    do ii = 1, nftnd(1)
+        if (fltMine(ii,1)) then
+            q = q + 1
+            gi(q) = ii
+            gv(1,q) = gnode(nsmp(1,ii,1))
+            gv(2,q) = gnode(nsmp(2,ii,1))
+        endif
+    enddo
+    if (me == 0) then
+        do ii = nftnd(1)+1, nftmx
+            q = q + 1
+            gi(q) = ii
+        enddo
+    endif
+    call ddColsToFile(fname, 'node_id', 'fault_node_id', 2, q, gi, gv)
+    deallocate(gi, gv)
+end subroutine ddWriteMeshFiles
+
+subroutine ddIOCheck(fname)
+    ! MPI-IO returns its errors; none is survivable here.
+    use globalvar, only: me, IERR
+    use mpi
+    implicit none
+    character (len = *), intent(in) :: fname
+    if (IERR == MPI_SUCCESS) return
+    write(*,*) 'par.solver=3: rank', me, 'MPI-IO failed on ', trim(fname)
+    flush(6)
+    call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
+end subroutine ddIOCheck
+
+subroutine ddTextRecords(fname, reclen, n, pos, buf, append)
+    ! This rank's n lines of a text file whose lines all have reclen bytes
+    ! (newline included): line q goes to record pos(q), 0-based and
+    ! increasing, counted from the start of the file, or from its present
+    ! end when append is set. Called by every rank; no rank sees another
+    ! rank's lines.
+    use globalvar, only: me, IERR
+    use mpi
+    implicit none
+    character (len = *), intent(in) :: fname
+    integer (kind = 4), intent(in) :: reclen, n, pos(n)
+    character (len = reclen), intent(in) :: buf(n)
+    logical, intent(in) :: append
+    integer (kind = 4) :: fh, q1, q2
+    integer (kind = MPI_OFFSET_KIND) :: base, off
+    call MPI_File_open(MPI_COMM_WORLD, trim(fname), ior(MPI_MODE_WRONLY, MPI_MODE_CREATE), &
+        MPI_INFO_NULL, fh, IERR)
+    call ddIOCheck(fname)
+    base = 0
+    if (append) then
+        if (me == 0) then
+            call MPI_File_get_size(fh, base, IERR)
+            call ddIOCheck(fname)
+        endif
+        call MPI_Bcast(base, 1, MPI_OFFSET, 0, MPI_COMM_WORLD, IERR)
+    else
+        call MPI_File_set_size(fh, base, IERR)
+        call ddIOCheck(fname)
+    endif
+    q1 = 1
+    do while (q1 <= n)
+        q2 = q1
+        do while (q2 < n)
+            if (pos(q2+1) /= pos(q2) + 1) exit
+            q2 = q2 + 1
+        enddo
+        off = base + int(pos(q1), MPI_OFFSET_KIND)*reclen
+        call MPI_File_write_at(fh, off, buf(q1:q2), reclen*(q2-q1+1), MPI_CHARACTER, &
+            MPI_STATUS_IGNORE, IERR)
+        call ddIOCheck(fname)
+        q1 = q2 + 1
+    enddo
+    call MPI_File_close(fh, IERR)
+    call ddIOCheck(fname)
+end subroutine ddTextRecords
+
+subroutine ddProfSetup(profN, profI, profP)
+    ! Which fault-1 nodes go to p1output.txt (k = 1) and p2output.txt
+    ! (k = 2) -- output_prof's own coordinate tests, bp 5 and 7 -- and for
+    ! the ones this rank owns, profI(q,k), the line profP(q,k) they take
+    ! in each block of lines: the number of profile nodes before them on
+    ! the fault. One integer per fault node and file, summed over ranks,
+    ! once.
+    use globalvar, only: dp, bp, x, nftnd, nsmp, fltMine, IERR
+    use mpi
+    implicit none
+    integer (kind = 4), intent(inout) :: profN(2)
+    integer (kind = 4), allocatable, intent(inout) :: profI(:,:), profP(:,:)
+    integer (kind = 4), allocatable :: flag(:)
+    integer (kind = 4) :: ii, kk, nf, cnt
+    real (kind = dp) :: xx, zz
+    logical :: s1, s2
+    nf = nftnd(1)
+    cnt = count(fltMine(1:nf,1))
+    allocate(flag(2*max(1,nf)), profI(max(1,cnt),2), profP(max(1,cnt),2))
+    flag = 0
+    do ii = 1, nf
+        if (.not. fltMine(ii,1)) cycle
+        xx = x(1,nsmp(1,ii,1))
+        zz = x(3,nsmp(1,ii,1))
+        if (bp == 5) then
+            s1 = abs(xx)<=38.0d3.and.abs(zz-(-10.0d3))<0.01d0
+            s2 = abs(xx)<=0.01d0.and.abs(zz)<=40.0d3
+        else
+            s1 = abs(zz-0.0d3)<0.01d0
+            s2 = abs(xx)<=0.01d0
+        endif
+        if (s1) flag(ii) = 1
+        if (s2) flag(nf+ii) = 1
+    enddo
+    call MPI_Allreduce(MPI_IN_PLACE, flag, 2*nf, MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, IERR)
+    profN = 0
+    do kk = 1, 2
+        cnt = 0
+        do ii = 1, nf
+            if (flag((kk-1)*nf+ii) == 0) cycle
+            if (fltMine(ii,1)) then
+                profN(kk) = profN(kk) + 1
+                profI(profN(kk),kk) = ii
+                profP(profN(kk),kk) = cnt
+            endif
+            cnt = cnt + 1
+        enddo
+    enddo
+    deallocate(flag)
+end subroutine ddProfSetup
+
+subroutine ddWriteProf(profN, profI, profP)
+    ! One block of lines appended to p1output.txt and p2output.txt, as
+    ! output_prof writes it: each rank its own profile nodes' lines.
+    use globalvar, only: dp, time, fric, outDir, FR_SLIP_S, FR_SLIP_D, FR_TSTK, FR_TDIP
+    implicit none
+    integer (kind = 4), intent(in) :: profN(2), profI(:,:), profP(:,:)
+    character (len = 162), allocatable :: buf(:)
+    character (len = 12) :: pname(2)
+    integer (kind = 4) :: kk, q, ii
+    pname = (/ 'p1output.txt', 'p2output.txt' /)
+    do kk = 1, 2
+        allocate(buf(profN(kk)))
+        do q = 1, profN(kk)
+            ii = profI(q,kk)
+            write(buf(q)(1:161),'(1x,5e32.21e4)') time,fric(FR_SLIP_S,ii,1),fric(FR_SLIP_D,ii,1),fric(FR_TSTK,ii,1),fric(FR_TDIP,ii,1)
+            buf(q)(162:162) = achar(10)
+        enddo
+        call ddTextRecords(trim(outDir)//pname(kk), 162, profN(kk), profP(1:profN(kk),kk), buf, .true.)
+        deallocate(buf)
+    enddo
+end subroutine ddWriteProf
+
+subroutine ddWriteCplot
+    ! cplot_<fault>EQquasi.txt and cplot_<fault>ruptarea_trac_slip.txt, one
+    ! line per fault node in the fault's node order, as
+    ! output_onfault_transfer and output_ruptarea_trac_slip write them:
+    ! each rank its own nodes' lines.
+    use globalvar, only: dp, ntotft, nftnd, fltMine, x, nsmp, fric, fnft, outDir, FR_V_TRIAL, &
+        FR_STATE, FR_TSTK, FR_TDIP, FR_TNRM, FR_VXM, FR_VYM, FR_VZM, FR_VXS, FR_VYS, FR_VZS, &
+        FR_SPARE44, FR_SPARE45, FR_RUPT_AREA, FR_RUPT_SLIP, FR_TRACT_START, FR_TRACT_END
+    implicit none
+    character (len = 514), allocatable :: b1(:)
+    character (len = 130), allocatable :: b2(:)
+    integer (kind = 4), allocatable :: pos(:)
+    integer (kind = 4) :: ii, jft, q
+    character (len = 8) :: fttmp, faultTag
+    do jft = 1, ntotft
+        if (nftnd(jft) <= 0) cycle
+        fttmp = faultTag(jft)
+        q = count(fltMine(1:nftnd(jft),jft))
+        allocate(pos(q), b1(q), b2(q))
+        q = 0
+        do ii = 1, nftnd(jft)
+            if (.not. fltMine(ii,jft)) cycle
+            q = q + 1
+            pos(q) = ii - 1
+            write(b1(q)(1:513),'(1x,16e32.21e4)') x(1,nsmp(1,ii,jft)), -x(3,nsmp(1,ii,jft)), &
+                fric(FR_V_TRIAL,ii,jft), fric(FR_STATE,ii,jft), fric(FR_TSTK,ii,jft), &
+                fric(FR_TDIP,ii,jft), fric(FR_TNRM,ii,jft), &
+                fric(FR_VXM,ii,jft), fric(FR_VYM,ii,jft), fric(FR_VZM,ii,jft), &
+                fric(FR_VXS,ii,jft), fric(FR_VYS,ii,jft), fric(FR_VZS,ii,jft), &
+                fric(FR_SPARE44,ii,jft), fric(FR_SPARE45,ii,jft), fnft(ii,jft)
+            b1(q)(514:514) = achar(10)
+            write(b2(q)(1:129),'(1x,4e32.21e4)') fric(FR_RUPT_AREA,ii,jft), fric(FR_RUPT_SLIP,ii,jft), &
+                fric(FR_TRACT_START,ii,jft), fric(FR_TRACT_END,ii,jft)
+            b2(q)(130:130) = achar(10)
+        enddo
+        call ddTextRecords(trim(outDir)//'cplot_'//trim(fttmp)//'EQquasi.txt', 514, q, pos, b1, .false.)
+        call ddTextRecords(trim(outDir)//'cplot_'//trim(fttmp)//'ruptarea_trac_slip.txt', 130, q, pos, &
+            b2, .false.)
+        deallocate(pos, b1, b2)
+    enddo
+end subroutine ddWriteCplot
+
+subroutine ddProfLines
+    ! bp 8, the section 4.3 files: each rank recorded the profile-line
+    ! nodes it owns (bp8_profile_record) and holds zero for the others,
+    ! so the sum over ranks is the line. Ten line histories, once; rank 0
+    ! writes them (output_bp8_profiles).
+    use globalvar, only: IERR, nProfRec, nProfMax, nProfStrike, nProfDepth, &
+        profS2s, profS3s, profT2s, profT3s, profPs, profS2d, profS3d, profT2d, profT3d, profPd
+    use mpi
+    implicit none
+    integer (kind = 4) :: ns, nd
+    if (nProfRec == 0) return
+    ns = nProfMax*nProfStrike
+    nd = nProfMax*nProfDepth
+    call MPI_Allreduce(MPI_IN_PLACE, profS2s, ns, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
+    call MPI_Allreduce(MPI_IN_PLACE, profS3s, ns, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
+    call MPI_Allreduce(MPI_IN_PLACE, profT2s, ns, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
+    call MPI_Allreduce(MPI_IN_PLACE, profT3s, ns, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
+    call MPI_Allreduce(MPI_IN_PLACE, profPs,  ns, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
+    call MPI_Allreduce(MPI_IN_PLACE, profS2d, nd, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
+    call MPI_Allreduce(MPI_IN_PLACE, profS3d, nd, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
+    call MPI_Allreduce(MPI_IN_PLACE, profT2d, nd, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
+    call MPI_Allreduce(MPI_IN_PLACE, profT3d, nd, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
+    call MPI_Allreduce(MPI_IN_PLACE, profPd,  nd, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
+end subroutine ddProfLines
+
+end module ddOutputWriters
+
 
 subroutine solveTimeLoopPETScDD
 ! Distributed-ownership time loop, par.solver = 3 (PATHWAY_FORWARD row 1,
@@ -40,6 +406,9 @@ subroutine solveTimeLoopPETScDD
 !     (ddColsToFile, netcdf_write_on_fault), so it never holds a whole field;
 !   - global.dat and the other step series are scalars every rank already
 !     holds (MPI_Allreduce above); rank 0 writes them.
+! The writers named above (ddColsToFile, ddWriteNodal, ddWriteMeshFiles,
+! ddIOCheck, ddTextRecords, ddProfSetup, ddWriteProf, ddWriteCplot, ddProfLines)
+! are module procedures of ddOutputWriters at the top of this file.
 !
 ! Numbering. A grid point is owned by the block of the cell it is the lower
 ! corner of. Equations are contiguous per rank, in the rank's own node order;
@@ -67,6 +436,7 @@ subroutine solveTimeLoopPETScDD
     use petscksp
     use globalvar, gv_mat => mat
     use onFaultHelpers
+    use ddOutputWriters
     use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
     implicit none
 
@@ -493,8 +863,8 @@ subroutine solveTimeLoopPETScDD
 
     ! Mesh files, whole-mesh numbering; which lines of p1/p2output are this
     ! rank's.
-    call ddWriteMeshFiles
-    if (bp == 5 .or. bp == 7) call ddProfSetup
+    call ddWriteMeshFiles(nodeOwner, gnode, nOwnNodes)
+    if (bp == 5 .or. bp == 7) call ddProfSetup(profN, profI, profP)
     deallocate(nodeAt)
 
     call MatCreate(PETSC_COMM_WORLD, Amat, perr)
@@ -877,7 +1247,7 @@ subroutine solveTimeLoopPETScDD
         ! bp5/bp7 profile files (output_prof, same schedule as inside faulting).
         wantProf = (bp == 5 .or. bp == 7) .and. ((status1 == 0 .and. mod(it,20) == 1) .or. &
             (status1 == 1 .and. mod(it,10) == 0))
-        if (wantProf) call ddWriteProf
+        if (wantProf) call ddWriteProf(profN, profI, profP)
 
         status0 = status1
         do n = 1, numnp
@@ -912,12 +1282,12 @@ subroutine solveTimeLoopPETScDD
             write(proc_str,'(I5.5)') it
             output_type = 'disp'
             netcdf_outfile = trim(outDir)//'disp.'//trim(proc_str)//'.nc'
-            call ddWriteNodal(netcdf_outfile, output_type, 'disp', cons)
+            call ddWriteNodal(netcdf_outfile, output_type, 'disp', cons, nodeOwner, gnode, nOwnNodes)
             netcdf_outfile = trim(outDir)//'fault.'//trim(proc_str)//'.nc'
             call netcdf_write_on_fault(netcdf_outfile)
             if (isFinalStep(it)) then
                 netcdf_outfile = trim(outDir)//'disp.r.nc'
-                call ddWriteNodal(netcdf_outfile, output_type, 'disp', cons)
+                call ddWriteNodal(netcdf_outfile, output_type, 'disp', cons, nodeOwner, gnode, nOwnNodes)
                 netcdf_outfile = trim(outDir)//'fault.r.nc'
                 call netcdf_write_on_fault(netcdf_outfile)
             endif
@@ -2304,332 +2674,6 @@ contains
         call VecGhostRestoreLocalForm(fvec, floc, perr)
         CHKERRA(perr)
     end subroutine ddFltArea
-
-    subroutine ddColsToFile(fname, vname, idname, m, n, gi, gv)
-        ! Columns gi(1:n) of the m-row variable vname of the netCDF file fname,
-        ! and the same entries of its index variable idname, from every rank.
-        ! gi are whole-mesh numbers, increasing. Rank 0 has written the file's
-        ! header (netcdf_write); it takes one rank's columns at a time and
-        ! writes each run of consecutive numbers, so it never holds more than
-        ! one rank's part. Integers travel as doubles, which is exact.
-        use netcdf
-        character (len = *), intent(in) :: fname, vname, idname
-        integer (kind = 4), intent(in) :: m, n, gi(n)
-        real (kind = dp), intent(in) :: gv(m,n)
-        integer (kind = 4), allocatable :: ri(:)
-        real (kind = dp), allocatable :: rv(:,:)
-        integer (kind = 4) :: ncid, vid, iid, rr, q1, q2, cnt(1)
-        cnt(1) = n
-        if (me /= 0) then
-            call MPI_Send(cnt, 1, MPI_INTEGER, 0, 71, MPI_COMM_WORLD, IERR)
-            call MPI_Send(gi, n, MPI_INTEGER, 0, 72, MPI_COMM_WORLD, IERR)
-            call MPI_Send(gv, m*n, MPI_DOUBLE_PRECISION, 0, 73, MPI_COMM_WORLD, IERR)
-            return
-        endif
-        lastNcPath = fname
-        call check(nf90_open(trim(fname), NF90_WRITE, ncid))
-        call check(nf90_inq_varid(ncid, vname, vid))
-        call check(nf90_inq_varid(ncid, idname, iid))
-        do rr = 0, nprocs-1
-            if (rr == 0) then
-                allocate(ri(n), rv(m,n))
-                ri = gi
-                rv = gv
-            else
-                call MPI_Recv(cnt, 1, MPI_INTEGER, rr, 71, MPI_COMM_WORLD, MPI_STATUS_IGNORE, IERR)
-                allocate(ri(cnt(1)), rv(m,cnt(1)))
-                call MPI_Recv(ri, cnt(1), MPI_INTEGER, rr, 72, MPI_COMM_WORLD, MPI_STATUS_IGNORE, IERR)
-                call MPI_Recv(rv, m*cnt(1), MPI_DOUBLE_PRECISION, rr, 73, MPI_COMM_WORLD, &
-                    MPI_STATUS_IGNORE, IERR)
-            endif
-            q1 = 1
-            do while (q1 <= cnt(1))
-                q2 = q1
-                do while (q2 < cnt(1))
-                    if (ri(q2+1) /= ri(q2) + 1) exit
-                    q2 = q2 + 1
-                enddo
-                call check(nf90_put_var(ncid, vid, rv(:,q1:q2), start = (/ 1, ri(q1) /), &
-                    count = (/ m, q2-q1+1 /)))
-                call check(nf90_put_var(ncid, iid, ri(q1:q2), start = (/ ri(q1) /), &
-                    count = (/ q2-q1+1 /)))
-                q1 = q2 + 1
-            enddo
-            deallocate(ri, rv)
-        enddo
-        call check(nf90_close(ncid))
-    end subroutine ddColsToFile
-
-    subroutine ddWriteNodal(fname, ftype, vname, a)
-        ! A whole-mesh nodal file, netcdf_write's 'coor' or 'disp': the header
-        ! from rank 0, then every rank's own nodes.
-        character (len = 50) :: fname, ftype
-        character (len = *), intent(in) :: vname
-        real (kind = dp), intent(in) :: a(:,:)
-        integer (kind = 4), allocatable :: gi(:)
-        real (kind = dp), allocatable :: gv(:,:)
-        integer (kind = 4) :: nn, q, keep
-        if (me == 0) then
-            keep = numnp
-            numnp = ddGlobal(1)
-            call netcdf_write(fname, ftype)
-            numnp = keep
-        endif
-        allocate(gi(nOwnNodes), gv(ndof,nOwnNodes))
-        q = 0
-        do nn = 1, numnp
-            if (nodeOwner(nn) == me) then
-                q = q + 1
-                gi(q) = gnode(nn)
-                gv(:,q) = a(:,nn)
-            endif
-        enddo
-        call ddColsToFile(fname, vname, 'node_id', ndof, nOwnNodes, gi, gv)
-        deallocate(gi, gv)
-    end subroutine ddWriteNodal
-
-    subroutine ddWriteMeshFiles
-        ! eqquasi.mesh.{coor,ien,nsmp}.nc in whole-mesh numbering, as solvers
-        ! 1 and 2 write them from checkAndReport. Each rank sends its own
-        ! nodes, elements and fault-1 pairs.
-        integer (kind = 4), allocatable :: gi(:)
-        real (kind = dp), allocatable :: gv(:,:)
-        integer (kind = 4) :: jx, jy, jz, ee, kk, ii, q, keep
-        character (len = 50) :: fname, ftype
-
-        fname = trim(outDir)//'eqquasi.mesh.coor.nc'
-        ftype = 'coor'
-        call ddWriteNodal(fname, ftype, 'coordinates', x)
-
-        ! Elements: whole-mesh element number, and its eight whole-mesh nodes.
-        fname = trim(outDir)//'eqquasi.mesh.ien.nc'
-        ftype = 'ien'
-        if (me == 0) then
-            keep = numel
-            numel = ddGlobal(2)
-            call netcdf_write(fname, ftype)
-            numel = keep
-        endif
-        allocate(gi(numel), gv(nen,numel))
-        ee = 0
-        do jx = ddBox(1,1)+1, ddBox(2,1)
-            do jz = ddBox(1,3)+1, ddBox(2,3)
-                do jy = ddBox(1,2)+1, ddBox(2,2)
-                    ee = ee + 1
-                    gi(ee) = ((jx-2)*(nzt-1) + (jz-2))*(nyt-1) + jy - 1
-                    do kk = 1, nen
-                        gv(kk,ee) = gnode(ien(kk,ee))
-                    enddo
-                enddo
-            enddo
-        enddo
-        call ddColsToFile(fname, 'node_id', 'element_id', nen, numel, gi, gv)
-        deallocate(gi, gv)
-
-        ! Split-node pairs of fault 1 (all netcdf_write stores): whole-mesh
-        ! node numbers from each pair's owner. The file has nftmx columns;
-        ! rank 0 writes zero past the fault's last node.
-        fname = trim(outDir)//'eqquasi.mesh.nsmp.nc'
-        ftype = 'nsmp'
-        if (me == 0) call netcdf_write(fname, ftype)
-        q = count(fltMine(1:nftnd(1),1))
-        if (me == 0) q = q + nftmx - nftnd(1)
-        allocate(gi(q), gv(2,q))
-        gv = 0.0d0
-        q = 0
-        do ii = 1, nftnd(1)
-            if (fltMine(ii,1)) then
-                q = q + 1
-                gi(q) = ii
-                gv(1,q) = gnode(nsmp(1,ii,1))
-                gv(2,q) = gnode(nsmp(2,ii,1))
-            endif
-        enddo
-        if (me == 0) then
-            do ii = nftnd(1)+1, nftmx
-                q = q + 1
-                gi(q) = ii
-            enddo
-        endif
-        call ddColsToFile(fname, 'node_id', 'fault_node_id', 2, q, gi, gv)
-        deallocate(gi, gv)
-    end subroutine ddWriteMeshFiles
-
-    subroutine ddIOCheck(fname)
-        ! MPI-IO returns its errors; none is survivable here.
-        character (len = *), intent(in) :: fname
-        if (IERR == MPI_SUCCESS) return
-        write(*,*) 'par.solver=3: rank', me, 'MPI-IO failed on ', trim(fname)
-        flush(6)
-        call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
-    end subroutine ddIOCheck
-
-    subroutine ddTextRecords(fname, reclen, n, pos, buf, append)
-        ! This rank's n lines of a text file whose lines all have reclen bytes
-        ! (newline included): line q goes to record pos(q), 0-based and
-        ! increasing, counted from the start of the file, or from its present
-        ! end when append is set. Called by every rank; no rank sees another
-        ! rank's lines.
-        character (len = *), intent(in) :: fname
-        integer (kind = 4), intent(in) :: reclen, n, pos(n)
-        character (len = reclen), intent(in) :: buf(n)
-        logical, intent(in) :: append
-        integer (kind = 4) :: fh, q1, q2
-        integer (kind = MPI_OFFSET_KIND) :: base, off
-        call MPI_File_open(MPI_COMM_WORLD, trim(fname), ior(MPI_MODE_WRONLY, MPI_MODE_CREATE), &
-            MPI_INFO_NULL, fh, IERR)
-        call ddIOCheck(fname)
-        base = 0
-        if (append) then
-            if (me == 0) then
-                call MPI_File_get_size(fh, base, IERR)
-                call ddIOCheck(fname)
-            endif
-            call MPI_Bcast(base, 1, MPI_OFFSET, 0, MPI_COMM_WORLD, IERR)
-        else
-            call MPI_File_set_size(fh, base, IERR)
-            call ddIOCheck(fname)
-        endif
-        q1 = 1
-        do while (q1 <= n)
-            q2 = q1
-            do while (q2 < n)
-                if (pos(q2+1) /= pos(q2) + 1) exit
-                q2 = q2 + 1
-            enddo
-            off = base + int(pos(q1), MPI_OFFSET_KIND)*reclen
-            call MPI_File_write_at(fh, off, buf(q1:q2), reclen*(q2-q1+1), MPI_CHARACTER, &
-                MPI_STATUS_IGNORE, IERR)
-            call ddIOCheck(fname)
-            q1 = q2 + 1
-        enddo
-        call MPI_File_close(fh, IERR)
-        call ddIOCheck(fname)
-    end subroutine ddTextRecords
-
-    subroutine ddProfSetup
-        ! Which fault-1 nodes go to p1output.txt (k = 1) and p2output.txt
-        ! (k = 2) -- output_prof's own coordinate tests, bp 5 and 7 -- and for
-        ! the ones this rank owns, profI(q,k), the line profP(q,k) they take
-        ! in each block of lines: the number of profile nodes before them on
-        ! the fault. One integer per fault node and file, summed over ranks,
-        ! once.
-        integer (kind = 4), allocatable :: flag(:)
-        integer (kind = 4) :: ii, kk, nf, cnt
-        real (kind = dp) :: xx, zz
-        logical :: s1, s2
-        nf = nftnd(1)
-        cnt = count(fltMine(1:nf,1))
-        allocate(flag(2*max(1,nf)), profI(max(1,cnt),2), profP(max(1,cnt),2))
-        flag = 0
-        do ii = 1, nf
-            if (.not. fltMine(ii,1)) cycle
-            xx = x(1,nsmp(1,ii,1))
-            zz = x(3,nsmp(1,ii,1))
-            if (bp == 5) then
-                s1 = abs(xx)<=38.0d3.and.abs(zz-(-10.0d3))<0.01d0
-                s2 = abs(xx)<=0.01d0.and.abs(zz)<=40.0d3
-            else
-                s1 = abs(zz-0.0d3)<0.01d0
-                s2 = abs(xx)<=0.01d0
-            endif
-            if (s1) flag(ii) = 1
-            if (s2) flag(nf+ii) = 1
-        enddo
-        call MPI_Allreduce(MPI_IN_PLACE, flag, 2*nf, MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, IERR)
-        profN = 0
-        do kk = 1, 2
-            cnt = 0
-            do ii = 1, nf
-                if (flag((kk-1)*nf+ii) == 0) cycle
-                if (fltMine(ii,1)) then
-                    profN(kk) = profN(kk) + 1
-                    profI(profN(kk),kk) = ii
-                    profP(profN(kk),kk) = cnt
-                endif
-                cnt = cnt + 1
-            enddo
-        enddo
-        deallocate(flag)
-    end subroutine ddProfSetup
-
-    subroutine ddWriteProf
-        ! One block of lines appended to p1output.txt and p2output.txt, as
-        ! output_prof writes it: each rank its own profile nodes' lines.
-        character (len = 162), allocatable :: buf(:)
-        character (len = 12) :: pname(2)
-        integer (kind = 4) :: kk, q, ii
-        pname = (/ 'p1output.txt', 'p2output.txt' /)
-        do kk = 1, 2
-            allocate(buf(profN(kk)))
-            do q = 1, profN(kk)
-                ii = profI(q,kk)
-                write(buf(q)(1:161),'(1x,5e32.21e4)') time,fric(FR_SLIP_S,ii,1),fric(FR_SLIP_D,ii,1),fric(FR_TSTK,ii,1),fric(FR_TDIP,ii,1)
-                buf(q)(162:162) = achar(10)
-            enddo
-            call ddTextRecords(trim(outDir)//pname(kk), 162, profN(kk), profP(1:profN(kk),kk), buf, .true.)
-            deallocate(buf)
-        enddo
-    end subroutine ddWriteProf
-
-    subroutine ddWriteCplot
-        ! cplot_<fault>EQquasi.txt and cplot_<fault>ruptarea_trac_slip.txt, one
-        ! line per fault node in the fault's node order, as
-        ! output_onfault_transfer and output_ruptarea_trac_slip write them:
-        ! each rank its own nodes' lines.
-        character (len = 514), allocatable :: b1(:)
-        character (len = 130), allocatable :: b2(:)
-        integer (kind = 4), allocatable :: pos(:)
-        integer (kind = 4) :: ii, jft, q
-        character (len = 8) :: fttmp, faultTag
-        do jft = 1, ntotft
-            if (nftnd(jft) <= 0) cycle
-            fttmp = faultTag(jft)
-            q = count(fltMine(1:nftnd(jft),jft))
-            allocate(pos(q), b1(q), b2(q))
-            q = 0
-            do ii = 1, nftnd(jft)
-                if (.not. fltMine(ii,jft)) cycle
-                q = q + 1
-                pos(q) = ii - 1
-                write(b1(q)(1:513),'(1x,16e32.21e4)') x(1,nsmp(1,ii,jft)), -x(3,nsmp(1,ii,jft)), &
-                    fric(FR_V_TRIAL,ii,jft), fric(FR_STATE,ii,jft), fric(FR_TSTK,ii,jft), &
-                    fric(FR_TDIP,ii,jft), fric(FR_TNRM,ii,jft), &
-                    fric(FR_VXM,ii,jft), fric(FR_VYM,ii,jft), fric(FR_VZM,ii,jft), &
-                    fric(FR_VXS,ii,jft), fric(FR_VYS,ii,jft), fric(FR_VZS,ii,jft), &
-                    fric(FR_SPARE44,ii,jft), fric(FR_SPARE45,ii,jft), fnft(ii,jft)
-                b1(q)(514:514) = achar(10)
-                write(b2(q)(1:129),'(1x,4e32.21e4)') fric(FR_RUPT_AREA,ii,jft), fric(FR_RUPT_SLIP,ii,jft), &
-                    fric(FR_TRACT_START,ii,jft), fric(FR_TRACT_END,ii,jft)
-                b2(q)(130:130) = achar(10)
-            enddo
-            call ddTextRecords(trim(outDir)//'cplot_'//trim(fttmp)//'EQquasi.txt', 514, q, pos, b1, .false.)
-            call ddTextRecords(trim(outDir)//'cplot_'//trim(fttmp)//'ruptarea_trac_slip.txt', 130, q, pos, &
-                b2, .false.)
-            deallocate(pos, b1, b2)
-        enddo
-    end subroutine ddWriteCplot
-
-    subroutine ddProfLines
-        ! bp 8, the section 4.3 files: each rank recorded the profile-line
-        ! nodes it owns (bp8_profile_record) and holds zero for the others,
-        ! so the sum over ranks is the line. Ten line histories, once; rank 0
-        ! writes them (output_bp8_profiles).
-        integer (kind = 4) :: ns, nd
-        if (nProfRec == 0) return
-        ns = nProfMax*nProfStrike
-        nd = nProfMax*nProfDepth
-        call MPI_Allreduce(MPI_IN_PLACE, profS2s, ns, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
-        call MPI_Allreduce(MPI_IN_PLACE, profS3s, ns, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
-        call MPI_Allreduce(MPI_IN_PLACE, profT2s, ns, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
-        call MPI_Allreduce(MPI_IN_PLACE, profT3s, ns, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
-        call MPI_Allreduce(MPI_IN_PLACE, profPs,  ns, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
-        call MPI_Allreduce(MPI_IN_PLACE, profS2d, nd, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
-        call MPI_Allreduce(MPI_IN_PLACE, profS3d, nd, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
-        call MPI_Allreduce(MPI_IN_PLACE, profT2d, nd, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
-        call MPI_Allreduce(MPI_IN_PLACE, profT3d, nd, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
-        call MPI_Allreduce(MPI_IN_PLACE, profPd,  nd, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
-    end subroutine ddProfLines
 
 end subroutine solveTimeLoopPETScDD
 

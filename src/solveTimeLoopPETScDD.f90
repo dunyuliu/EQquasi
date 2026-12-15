@@ -904,15 +904,9 @@ subroutine solveTimeLoopPETScDD
         ! RK45 keeps dtev1 = the step taken (its next step size is rkH).
         if (time_integrator /= 2) dtev1 = max(dt,int8(dtev/dt)*dt)
 
-        globaldat(1,it) = time
-        globaldat(2,it) = maxSlipRate
-        globaldat(3,it) = totMomRate
-        globaldat(4,it) = totTaoRuptArea
-        globaldat(5,it) = totSlipRuptArea
-        globaldat(6,it) = totRuptArea
-        globaldat(7,it) = totMomRateVW
+        call recordStepGlobaldat(it)
 
-        if (mod(it,nt_output_stress) == 1 .or. (stoptag == 1) .or. (it==nstep)) then
+        if (isSnapshotStep(it)) then
             ! Every rank sends its own nodes' and fault nodes' values; rank 0
             ! writes them as they arrive.
             write(proc_str,'(I5.5)') it
@@ -921,7 +915,7 @@ subroutine solveTimeLoopPETScDD
             call ddWriteNodal(netcdf_outfile, output_type, 'disp', cons)
             netcdf_outfile = trim(outDir)//'fault.'//trim(proc_str)//'.nc'
             call netcdf_write_on_fault(netcdf_outfile)
-            if ((stoptag == 1) .or. (it==nstep)) then
+            if (isFinalStep(it)) then
                 netcdf_outfile = trim(outDir)//'disp.r.nc'
                 call ddWriteNodal(netcdf_outfile, output_type, 'disp', cons)
                 netcdf_outfile = trim(outDir)//'fault.r.nc'
@@ -930,14 +924,9 @@ subroutine solveTimeLoopPETScDD
         endif
 
         if (mod(it, 100) == 0 .and. me == 0) then
-            call cpu_time(endTime)
-            write(*,'(A,I8,A,E12.5,A,E12.5,A,E12.5,A,F10.2,A,F10.4,A,F8.2)') &
-                'PROGRESS step=', it, ' t=', time, ' dt=', dtev1, &
-                ' Vmax=', maxSlipRate, ' wall=', endTime - progressStartTime, &
-                ' s/step=', (endTime - progressStartTime) / 100.0d0, &
-                ' ksp_its=', dble(totalKSPIts - itsAtLastProgress) / &
-                    dble(max(1, nKSPSolves - solvesAtLastProgress))
-            progressStartTime = endTime
+            call writeProgressLine(it, progressStartTime, &
+                dble(totalKSPIts - itsAtLastProgress) / &
+                    dble(max(1, nKSPSolves - solvesAtLastProgress)))
             itsAtLastProgress = totalKSPIts
             solvesAtLastProgress = nKSPSolves
         endif
@@ -966,52 +955,24 @@ subroutine solveTimeLoopPETScDD
     call MPI_Allreduce(hwm(2), hwmG(2), 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
 
     if (me == 0) then
-        write(*,*) '====================================================================='
-        write(*,*) '=                        RUN SUMMARY                                ='
-        write(*,'(X,A,40X,i7,4X,A)')     '= MPI ranks                = ', nprocs, '='
-        write(*,'(X,A,28X,3i6,5X,A)')    '= Blocks (x, y, z)         = ', pdim, '='
-        write(*,'(X,A,40X,i7,4X,A)')     '= Nodes                    = ', ddGlobal(1), '='
-        write(*,'(X,A,40X,i7,4X,A)')     '= Elements                 = ', ddGlobal(2), '='
-        write(*,'(X,A,40X,i7,4X,A)')     '= Equations                = ', ddGlobal(3), '='
-        do i = 1, ntotft
-            write(*,'(X,A,I3,A,E13.5,A,I7,4X,A)') '= Fault ', i, ' (y = ', fltxyz(1,2,i), &
-                ' m) nodes = ', nftnd(i), '='
-        enddo
-        write(*,'(X,A,40X,i7,4X,A)')     '= Time steps completed     = ', it-1, '='
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Simulated time           = ', time/86400.0d0, 'days'
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Time loop                = ', timeUsedInComputing, 'seconds'
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Factorization            = ', timeUsedInFactorization, 'seconds'
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Seconds per step         = ', timeUsedInComputing/max(1,it-1), 'seconds'
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Final max slip rate      = ', maxSlipRate, 'm/s'
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= Avg KSP iterations/solve = ', &
-            dble(totalKSPIts)/dble(max(1,nKSPSolves)), '='
-        write(*,'(X,A,40X,E15.7,4X,A)')  '= KSP rtol                 = ', &
-            kspRtol, '='
+        call printRunSummary(it, ddGlobal(1), ddGlobal(2), ddGlobal(3), timeUsedInComputing, &
+            timeUsedInFactorization, blocks = pdim, &
+            avgKspIts = dble(totalKSPIts)/dble(max(1,nKSPSolves)), kspRtolIn = kspRtol)
         if (hwmG(1) > 0.0d0) write(*,'(X,A,2f12.1)') &
             '= Peak RSS at the end, MB: largest rank, sum       = ', hwmG(1), hwmG(2)
         if (time_integrator == 2) write(*,'(A,I0,A,I0,A,F8.5,A,I0,A,I0,A,ES12.5,A,ES12.5,A,ES12.5)') &
             'RK45 summary accepted=', rkAcc, ' rejected=', rkRej, ' rejected_fraction=', &
             dble(rkRej)/dble(max(1, rkAcc + rkRej)), ' operator_products=', rkProd, &
             ' accepted_below_dt=', rkBelowDt, ' dt=', dt, ' h_min=', rkHmin, ' h_max=', rkHmax
-        write(*,*) '====================================================================='
+        write(*,*) RUN_SUMMARY_RULE
         ! The run metadata reports the whole mesh, not rank 0's block.
         nloc = (/ numnp, numel, neq /)
         numnp = ddGlobal(1)
         numel = ddGlobal(2)
         neq = ddGlobal(3)
-        if (it-1 < nstep) then
-            call output_run_metadata(timeUsedInComputing, timeUsedInFactorization, &
-                kspTypeStr, pcTypeStr, 'stoptag', minKSPIts, &
-                dble(totalKSPIts)/dble(max(1,nKSPSolves)), maxKSPIts)
-        else
-            call output_run_metadata(timeUsedInComputing, timeUsedInFactorization, &
-                kspTypeStr, pcTypeStr, 'nstep_reached', minKSPIts, &
-                dble(totalKSPIts)/dble(max(1,nKSPSolves)), maxKSPIts)
-            if (eqquasi_mode == 2) then
-                write(*,*) 'WARNING: eqquasi_mode 2 reached nstep without a rupture'
-                write(*,*) '         (no slip rate above exit_slip_rate); raise par.nstep.'
-            endif
-        endif
+        call writeRunMetadata(it, timeUsedInComputing, timeUsedInFactorization, &
+            kspTypeStr, pcTypeStr, minKSPIts, &
+            dble(totalKSPIts)/dble(max(1,nKSPSolves)), maxKSPIts)
         numnp = nloc(1)
         numel = nloc(2)
         neq = nloc(3)

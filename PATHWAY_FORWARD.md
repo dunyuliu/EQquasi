@@ -1945,3 +1945,22 @@ Authority read: the 2026-12-02 delegation (decide, record, land gated PRs one at
 - Performance (paired, two rounds; new over base s/step): solver 4 bp5 1 rank 0.963, 0.965; bp7 1 rank 0.933, 0.944; bp5 4 ranks 1.080, 1.184, inside the baseline's own 4-rank spread (0.0350 to 0.0458 s/step over four runs; new 0.0333 to 0.0467): unresolved on this host. Factorization within 0.6 %, peak RSS within 0.6 %. `EQ_S2T built sec` bp5 4 ranks: 166.9 to 168.2 baseline, 157.5 to 158.8 new (about 5 % lower, cause not investigated). MEASURED, not quiet-host.
 - NOT RUN: a quiet-host timing; stoptag and `eqquasi_mode == 2` exit paths. The gate's 4-rank solver-4 cases are new (step 2 had solver 4 at 1 rank only); the 3a 1.27.2 binary was not run on them.
 - Next: step 3, third sub-pull request: the `ddFlt*` and `ddBound*` helpers together with the four remaining s2t procedures (then RK45). Row 20's Schur build lands after the slip-to-traction move completes. Owner decision 1 of round 1 (wide BP8 box) still unanswered, nothing on it runs. Running: nothing. Open work pull requests: none after this board PR.
+
+### Row 1, refactor step 3c, slip-to-traction operator and fault-pair helpers (2026-12-15)
+
+- Landed: pull request 384, squash `4ede336`, v1.27.4, not tagged (1.27.1 to 1.27.4 batched into one release after step 3). `ddS2tSetState`, `ddS2tBuild`, `ddS2tApply`, `ddS2tStations` and the helpers they call, `ddFltPack`, `ddFltUnpack`, `ddFltReverse`, `ddBoundFtKu`, are procedures of module `ddS2tOperator` (same file; the module now has `#include <petsc/finclude/petscksp.h>` before it and `use petscksp` inside each PETSc procedure). Host locals are plain arguments (Build 41, Apply 21, Stations 16, helpers 4 to 7); scratch (`floc`, `parr`, `perr`, `xloc`, `Bmm`, `Xmm`, `elemu`, `ntag`, `pcTypeStr`, `i`, `r`) is local, the host's copies of `Bmm`/`Xmm` removed. `ddFltForward`, `ddFltArea`, `ddBoundLoad` stay contained (no moved procedure calls them; `ddFltForward` calls the moved Pack/Unpack with the new arguments). Undo: inline the bodies back. RK45 and the Schur build are not in this PR. No test edited.
+- Gate (`runs/20261215_refactor_step3c/`, binary md5 494f71732e18b42e5b249eb6363ffb04, baseline 1.27.0, host load 0.2 to 8 from other users):
+
+| Gate | Result |
+|---|---|
+| 1 rank, 10 cases, 346 files (`np1_identity.txt`) | 326 byte-identical; 20 (bp8) differ only in version and date header lines; 0 other; stdout identical 10 of 10 |
+| 4 ranks, 1e-9 comparator (`compare_1e-9.txt`) | 17 cases incl. solver 4 on bp5, bp7, bp8 gs.10; 0 failing, 0 new-only failures |
+| Fast tier | 482 passed, 0 skipped (`fast.log`) |
+| Local `-m e2e_fast`, MACHINE=conda-linux | 142 passed, 0 skipped, EXIT=0 (`e2e_fast.log`, 71 min) |
+| Code audit (read-only, `diff -w` of every moved body, call sites, intents, PetscInt interfaces, host reads of scratch) | none; advisory: host lower bounds of `lbase`, `allLoc` not read by the audit, covered by the 4-rank solver-4 runs |
+| CI | run 49596102292 success on head 088c618, PR CLEAN |
+
+- Step 3b open item settled (`settle_base/`, `settle_new/`, paired alternating, 1.27.0 against 1.27.3, solver 4, 4 ranks, three to five runs each): bp5 new over base median 0.82, bp7 median 1.07 (mean 0.998), the new runs inside the baseline's own spread (0.030 to 0.049 s/step). Not a slowdown. A first attempt used the wrong source root (1.27.0 version, then a missing cfg) and is kept aside as `settle_new.badW_*`.
+- Performance of 1.27.4 (paired, two rounds, new over base s/step): bp5 4 ranks 0.846, 1.143; bp5 1 rank 0.944, 0.889; bp7 1 rank 0.962, 0.967; factorization within 3.4 %, peak RSS within 0.7 %. MEASURED, not quiet-host.
+- NOT RUN: a quiet-host timing; stoptag and `eqquasi_mode == 2` exit paths; wide BP8 model (owner decision 1 of round 1 still unanswered, nothing on it runs).
+- Next: step 3, RK45 slice (its contained procedures call the moved ones with the new argument lists); then the release batch after step 3. Running: nothing. Open work pull requests: none after this board PR. Kept worktrees untouched: refactor-step2, spike-s2t-schur, board-row20, research-r1-board, research-r2-board, owner-relays-3.

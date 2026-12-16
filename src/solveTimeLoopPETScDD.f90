@@ -1745,15 +1745,19 @@ end subroutine rkFinish
 
 end module ddRK45
 
-! Solver driver of the distributed time loop (refactor step 4a): the setup of the
-! system matrix and its solver, behind seven bindings, so a driver with a second matrix
-! and a second factor can later extend ddDriver and override some of them (an extension
-! may hold its own PETSc objects as components, and releases them in teardown).
+! Solver driver of the distributed time loop (refactor steps 4a and 4b): the setup of the
+! system matrix and its solver (seven bindings), then the after-factor handle, the
+! per-step solve, the traction pair and the solve statistics (four bindings), so a driver
+! with a second matrix and a second factor can later extend ddDriver and override some of
+! them (an extension may hold its own PETSc objects as components, solve through its own
+! factor instead of the KSP, and release them in teardown).
 ! ddDriverDefault is today's setup: KSPPREONLY + PCCHOLESKY through MUMPS. The PETSc
 ! objects stay owned by the loop and are arguments; l2g belongs to xvec and Amat only
 ! borrows it. Each binding is called on every rank, in the same order. The assembly loop
-! (MatSetValuesLocal, MatAssembly*), KSPSetUp, the per-step KSPSolve and the after-factor
-! hooks stay in solveTimeLoopPETScDD.
+! (MatSetValuesLocal, MatAssembly*), KSPSetUp, the right-hand side and the use of the
+! solution stay in solveTimeLoopPETScDD. The solver-4 slip-to-traction branch (ddS2tBuild,
+! ddS2tApply, ddS2tStations) also stays in the loop: a driver that replaces the solve and
+! the traction pair overrides both bindings.
 #include <petsc/finclude/petscksp.h>
 module ddDriver
 use petscksp
@@ -1771,6 +1775,10 @@ contains
     procedure(guard_i), deferred :: guard
     procedure(labels_i), deferred :: labels
     procedure(teardown_i), deferred :: teardown
+    procedure(afterFactor_i), deferred :: afterFactor
+    procedure(solve_i), deferred :: solve
+    procedure(traction_i), deferred :: traction
+    procedure(recordSolve_i), deferred :: recordSolve
 end type ddDriverBase
 
 type, extends(ddDriverBase) :: ddDriverDefault
@@ -1782,6 +1790,10 @@ contains
     procedure :: guard => defaultGuard
     procedure :: labels => defaultLabels
     procedure :: teardown => defaultTeardown
+    procedure :: afterFactor => defaultAfterFactor
+    procedure :: solve => defaultSolve
+    procedure :: traction => defaultTraction
+    procedure :: recordSolve => defaultRecordSolve
 end type ddDriverDefault
 
 abstract interface
@@ -1838,6 +1850,43 @@ abstract interface
         KSP, intent(inout) :: ksp
         Mat, intent(inout) :: Amat
     end subroutine teardown_i
+
+    subroutine afterFactor_i(self, pc, Fmm)
+        use petscksp
+        import :: ddDriverBase
+        class(ddDriverBase), intent(inout) :: self
+        PC, intent(inout) :: pc
+        Mat, intent(inout) :: Fmm
+    end subroutine afterFactor_i
+
+    subroutine solve_i(self, ksp, bvec, xvec, kspReason, kspIts)
+        ! kspIts is set only when the solve converged (kspReason%v >= 0).
+        use petscksp
+        import :: ddDriverBase
+        class(ddDriverBase), intent(inout) :: self
+        KSP, intent(inout) :: ksp
+        Vec, intent(inout) :: bvec, xvec
+        KSPConvergedReason, intent(out) :: kspReason
+        PetscInt, intent(out) :: kspIts
+    end subroutine solve_i
+
+    subroutine traction_i(self, nBE, beEl, beEs, fvec, nOwnF, nLocF, locFlt)
+        use petscksp
+        use globalvar, only: dp
+        import :: ddDriverBase
+        class(ddDriverBase), intent(inout) :: self
+        integer (kind = 4), intent(in) :: nBE, beEl(:), nOwnF, nLocF, locFlt(:,:)
+        real (kind = dp), intent(in) :: beEs(:,:,:)
+        Vec, intent(inout) :: fvec
+    end subroutine traction_i
+
+    subroutine recordSolve_i(self, kspIts, totalKSPIts, nKSPSolves, minKSPIts, maxKSPIts)
+        use petscksp
+        import :: ddDriverBase
+        class(ddDriverBase), intent(inout) :: self
+        PetscInt, intent(in) :: kspIts
+        PetscInt, intent(inout) :: totalKSPIts, nKSPSolves, minKSPIts, maxKSPIts
+    end subroutine recordSolve_i
 end interface
 
 contains
@@ -1962,6 +2011,52 @@ subroutine defaultTeardown(self, ksp, Amat)
     CHKERRA(perr)
 end subroutine defaultTeardown
 
+subroutine defaultAfterFactor(self, pc, Fmm)
+    class(ddDriverDefault), intent(inout) :: self
+    PC, intent(inout) :: pc
+    Mat, intent(inout) :: Fmm
+    PetscErrorCode :: perr
+    call PCFactorGetMatrix(pc, Fmm, perr)
+    CHKERRA(perr)
+end subroutine defaultAfterFactor
+
+subroutine defaultSolve(self, ksp, bvec, xvec, kspReason, kspIts)
+    class(ddDriverDefault), intent(inout) :: self
+    KSP, intent(inout) :: ksp
+    Vec, intent(inout) :: bvec, xvec
+    KSPConvergedReason, intent(out) :: kspReason
+    PetscInt, intent(out) :: kspIts
+    PetscErrorCode :: perr
+    call KSPSolve(ksp, bvec, xvec, perr)
+    CHKERRA(perr)
+    call KSPGetConvergedReason(ksp, kspReason, perr)
+    CHKERRA(perr)
+    kspIts = 0
+    if (kspReason%v < 0) return
+    call KSPGetIterationNumber(ksp, kspIts, perr)
+    CHKERRA(perr)
+end subroutine defaultSolve
+
+subroutine defaultTraction(self, nBE, beEl, beEs, fvec, nOwnF, nLocF, locFlt)
+    use globalvar, only: dp
+    use ddS2tOperator, only: ddBoundFtKu
+    class(ddDriverDefault), intent(inout) :: self
+    integer (kind = 4), intent(in) :: nBE, beEl(:), nOwnF, nLocF, locFlt(:,:)
+    real (kind = dp), intent(in) :: beEs(:,:,:)
+    Vec, intent(inout) :: fvec
+    call ddBoundFtKu(nBE, beEl, beEs, fvec, nOwnF, nLocF, locFlt)
+end subroutine defaultTraction
+
+subroutine defaultRecordSolve(self, kspIts, totalKSPIts, nKSPSolves, minKSPIts, maxKSPIts)
+    class(ddDriverDefault), intent(inout) :: self
+    PetscInt, intent(in) :: kspIts
+    PetscInt, intent(inout) :: totalKSPIts, nKSPSolves, minKSPIts, maxKSPIts
+    totalKSPIts = totalKSPIts + kspIts
+    nKSPSolves = nKSPSolves + 1
+    minKSPIts = min(minKSPIts, kspIts)
+    maxKSPIts = max(maxKSPIts, kspIts)
+end subroutine defaultRecordSolve
+
 end module ddDriver
 
 
@@ -2013,7 +2108,7 @@ subroutine solveTimeLoopPETScDD
 ! ddS2tRedistribute, ddS2tA2A, ddS2tSetState, ddS2tBuild, ddS2tApply, ddS2tStations,
 ! ddFltPack, ddFltUnpack, ddFltReverse, ddBoundFtKu and ddFltForward (par.solver = 4) are those of ddS2tOperator;
 ! rkRhs, rkStep and rkFinish (par.time_integrator = 2) are those of ddRK45; the setup of
-! Amat and ksp (drv%options ... drv%teardown) is that of ddDriver.
+! Amat and ksp, the after-factor handle, the solve and the traction pair (drv%...) are those of ddDriver.
 !
 ! Numbering. A grid point is owned by the block of the cell it is the lower
 ! corner of. Equations are contiguous per rank, in the rank's own node order;
@@ -2545,8 +2640,7 @@ subroutine solveTimeLoopPETScDD
 
     useS2t = (sol_op == 4)
     if (useS2t) then
-        call PCFactorGetMatrix(pc, Fmm, perr)
-        CHKERRA(perr)
+        call drv%afterFactor(pc, Fmm)
         call ddS2tBuild(pc, fvec, bvec, xvec, Fmm, pnOwn, pneq, pnLoc, allLoc, nOwnF, nLocF, locFlt, nBE, beEl, beIdx, beEs, &
             rloc, uloc, lbase, nLocDof, stnNode, &
             s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, s2tS, s2tC, s2tGall, s2tOwn, s2tY, s2tYall, s2tPair, &
@@ -2701,22 +2795,14 @@ subroutine solveTimeLoopPETScDD
             call VecAssemblyEnd(bvec, perr)
             CHKERRA(perr)
 
-            call KSPSolve(ksp, bvec, xvec, perr)
-            CHKERRA(perr)
-            call KSPGetConvergedReason(ksp, kspReason, perr)
-            CHKERRA(perr)
+            call drv%solve(ksp, bvec, xvec, kspReason, kspIts)
             if (kspReason%v < 0) then
                 if (me == 0) write(*,*) 'par.solver=3: KSPSolve did NOT converge ', &
                     '(KSPConvergedReason =', kspReason%v, ') at step', it, 'iiTag', iiTag
                 flush(6)
                 call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
             endif
-            call KSPGetIterationNumber(ksp, kspIts, perr)
-            CHKERRA(perr)
-            totalKSPIts = totalKSPIts + kspIts
-            nKSPSolves = nKSPSolves + 1
-            minKSPIts = min(minKSPIts, kspIts)
-            maxKSPIts = max(maxKSPIts, kspIts)
+            call drv%recordSolve(kspIts, totalKSPIts, nKSPSolves, minKSPIts, maxKSPIts)
 
             ! Displacements of own elements' nodes: owned + ghost values.
             call VecGhostUpdateBegin(xvec, INSERT_VALUES, SCATTER_FORWARD, perr)
@@ -2770,7 +2856,7 @@ subroutine solveTimeLoopPETScDD
                 if (iiTag == 1) call ddS2tStations(s2tFull, fvec, nOwnF, nLocF, locFlt, nBE, beEl, beEs, uloc, lbase, stnNode, &
                     s2tNrB, s2tNst, s2tS, s2tSu, s2tU)
             else
-                call ddBoundFtKu(nBE, beEl, beEs, fvec, nOwnF, nLocF, locFlt)
+                call drv%traction(nBE, beEl, beEs, fvec, nOwnF, nLocF, locFlt)
             endif
             call faulting
             ! Owner -> ghost copies of the split-node velocities the next

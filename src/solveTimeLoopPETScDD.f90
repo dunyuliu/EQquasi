@@ -1745,6 +1745,225 @@ end subroutine rkFinish
 
 end module ddRK45
 
+! Solver driver of the distributed time loop (refactor step 4a): the setup of the
+! system matrix and its solver, behind seven bindings, so a driver with a second matrix
+! and a second factor can later extend ddDriver and override some of them (an extension
+! may hold its own PETSc objects as components, and releases them in teardown).
+! ddDriverDefault is today's setup: KSPPREONLY + PCCHOLESKY through MUMPS. The PETSc
+! objects stay owned by the loop and are arguments; l2g belongs to xvec and Amat only
+! borrows it. Each binding is called on every rank, in the same order. The assembly loop
+! (MatSetValuesLocal, MatAssembly*), KSPSetUp, the per-step KSPSolve and the after-factor
+! hooks stay in solveTimeLoopPETScDD.
+#include <petsc/finclude/petscksp.h>
+module ddDriver
+use petscksp
+use mpi
+implicit none
+private
+public :: ddDriverBase, ddDriverDefault
+
+type, abstract :: ddDriverBase
+contains
+    procedure(options_i), deferred :: options
+    procedure(setupMatrix_i), deferred :: setupMatrix
+    procedure(afterAssembly_i), deferred :: afterAssembly
+    procedure(setupKSP_i), deferred :: setupKSP
+    procedure(guard_i), deferred :: guard
+    procedure(labels_i), deferred :: labels
+    procedure(teardown_i), deferred :: teardown
+end type ddDriverBase
+
+type, extends(ddDriverBase) :: ddDriverDefault
+contains
+    procedure :: options => defaultOptions
+    procedure :: setupMatrix => defaultSetupMatrix
+    procedure :: afterAssembly => defaultAfterAssembly
+    procedure :: setupKSP => defaultSetupKSP
+    procedure :: guard => defaultGuard
+    procedure :: labels => defaultLabels
+    procedure :: teardown => defaultTeardown
+end type ddDriverDefault
+
+abstract interface
+    subroutine options_i(self)
+        import :: ddDriverBase
+        class(ddDriverBase), intent(inout) :: self
+    end subroutine options_i
+
+    subroutine setupMatrix_i(self, Amat, l2g, pnOwn, pneq, nOwnEq)
+        use petscksp
+        import :: ddDriverBase
+        class(ddDriverBase), intent(inout) :: self
+        Mat, intent(inout) :: Amat
+        ISLocalToGlobalMapping, intent(in) :: l2g
+        PetscInt, intent(in) :: pnOwn, pneq
+        integer (kind = 4), intent(in) :: nOwnEq
+    end subroutine setupMatrix_i
+
+    subroutine afterAssembly_i(self, Amat)
+        use petscksp
+        import :: ddDriverBase
+        class(ddDriverBase), intent(inout) :: self
+        Mat, intent(inout) :: Amat
+    end subroutine afterAssembly_i
+
+    subroutine setupKSP_i(self, Amat, ksp, pc)
+        use petscksp
+        import :: ddDriverBase
+        class(ddDriverBase), intent(inout) :: self
+        Mat, intent(inout) :: Amat
+        KSP, intent(inout) :: ksp
+        PC, intent(inout) :: pc
+    end subroutine setupKSP_i
+
+    subroutine guard_i(self, ksp, pc, kspRtol)
+        use petscksp
+        import :: ddDriverBase
+        class(ddDriverBase), intent(inout) :: self
+        KSP, intent(in) :: ksp
+        PC, intent(in) :: pc
+        PetscReal, intent(out) :: kspRtol
+    end subroutine guard_i
+
+    subroutine labels_i(self, kspTypeStr, pcTypeStr)
+        import :: ddDriverBase
+        class(ddDriverBase), intent(inout) :: self
+        character (len = 16), intent(out) :: kspTypeStr, pcTypeStr
+    end subroutine labels_i
+
+    subroutine teardown_i(self, ksp, Amat)
+        use petscksp
+        import :: ddDriverBase
+        class(ddDriverBase), intent(inout) :: self
+        KSP, intent(inout) :: ksp
+        Mat, intent(inout) :: Amat
+    end subroutine teardown_i
+end interface
+
+contains
+
+subroutine defaultOptions(self)
+    ! Intentionally empty: the default driver has no options; later drivers override this binding.
+    class(ddDriverDefault), intent(inout) :: self
+end subroutine defaultOptions
+
+subroutine defaultSetupMatrix(self, Amat, l2g, pnOwn, pneq, nOwnEq)
+    use globalvar, only: ddGlobal
+    class(ddDriverDefault), intent(inout) :: self
+    Mat, intent(inout) :: Amat
+    ISLocalToGlobalMapping, intent(in) :: l2g
+    PetscInt, intent(in) :: pnOwn, pneq
+    integer (kind = 4), intent(in) :: nOwnEq
+    PetscInt, allocatable :: nnzD(:), nnzO(:)
+    PetscErrorCode :: perr
+    call MatCreate(PETSC_COMM_WORLD, Amat, perr)
+    CHKERRA(perr)
+    call MatSetSizes(Amat, pnOwn, pnOwn, pneq, pneq, perr)
+    CHKERRA(perr)
+    call MatSetType(Amat, MATAIJ, perr)
+    CHKERRA(perr)
+    ! A hex8 row couples to at most 27 nodes = 81 dofs. Uniform bound, not
+    ! exact; an insufficient bound fails loudly in MatSetValuesLocal.
+    allocate(nnzD(max(1,nOwnEq)), nnzO(max(1,nOwnEq)))
+    nnzD = min(81, nOwnEq)
+    nnzO = min(81, ddGlobal(3) - nOwnEq)
+    call MatSeqAIJSetPreallocation(Amat, 0, nnzD, perr)
+    CHKERRA(perr)
+    call MatMPIAIJSetPreallocation(Amat, 0, nnzD, 0, nnzO, perr)
+    CHKERRA(perr)
+    deallocate(nnzD, nnzO)
+    call MatSetLocalToGlobalMapping(Amat, l2g, l2g, perr)
+    CHKERRA(perr)
+end subroutine defaultSetupMatrix
+
+subroutine defaultAfterAssembly(self, Amat)
+    class(ddDriverDefault), intent(inout) :: self
+    Mat, intent(inout) :: Amat
+    PetscErrorCode :: perr
+    call MatSetOption(Amat, MAT_SPD, PETSC_TRUE, perr)
+    CHKERRA(perr)
+    call MatSetOption(Amat, MAT_SYMMETRIC, PETSC_TRUE, perr)
+    CHKERRA(perr)
+end subroutine defaultAfterAssembly
+
+subroutine defaultSetupKSP(self, Amat, ksp, pc)
+    class(ddDriverDefault), intent(inout) :: self
+    Mat, intent(inout) :: Amat
+    KSP, intent(inout) :: ksp
+    PC, intent(inout) :: pc
+    PetscBool :: icntl14Set
+    PetscErrorCode :: perr
+    call KSPCreate(PETSC_COMM_WORLD, ksp, perr)
+    CHKERRA(perr)
+    call KSPSetOperators(ksp, Amat, Amat, perr)
+    CHKERRA(perr)
+    call KSPSetType(ksp, KSPPREONLY, perr)
+    CHKERRA(perr)
+    call KSPGetPC(ksp, pc, perr)
+    CHKERRA(perr)
+    call PCSetType(pc, PCCHOLESKY, perr)
+    CHKERRA(perr)
+    call PCFactorSetMatSolverType(pc, MATSOLVERMUMPS, perr)
+    CHKERRA(perr)
+    ! Owner decision 2A: MUMPS workspace ICNTL(14) defaults to 100 (MUMPS
+    ! itself: 20, as measured on 1.24.5); Vista fails at the MUMPS default from 64 ranks. A user
+    ! -mat_mumps_icntl_14 (command line or PETSC_OPTIONS) wins.
+    call PetscOptionsHasName(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-mat_mumps_icntl_14', icntl14Set, perr)
+    CHKERRA(perr)
+    if (.not. icntl14Set) then
+        call PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mat_mumps_icntl_14', '100', perr)
+        CHKERRA(perr)
+    end if
+    call KSPSetFromOptions(ksp, perr)
+    CHKERRA(perr)
+end subroutine defaultSetupKSP
+
+subroutine defaultGuard(self, ksp, pc, kspRtol)
+    ! The command line can change the solver (KSPSetFromOptions): refuse anything but
+    ! the verified one.
+    use globalvar, only: me, sol_op, ierr
+    class(ddDriverDefault), intent(inout) :: self
+    KSP, intent(in) :: ksp
+    PC, intent(in) :: pc
+    PetscReal, intent(out) :: kspRtol
+    PetscBool :: isPreonly, isCholesky
+    PetscReal :: kspAtol, kspDtol
+    PetscInt :: kspMaxIts
+    PetscErrorCode :: perr
+    call PetscObjectTypeCompare(ksp, KSPPREONLY, isPreonly, perr)
+    CHKERRA(perr)
+    call PetscObjectTypeCompare(pc, PCCHOLESKY, isCholesky, perr)
+    CHKERRA(perr)
+    call KSPGetTolerances(ksp, kspRtol, kspAtol, kspDtol, kspMaxIts, perr)
+    CHKERRA(perr)
+    if (.not. (isPreonly .and. isCholesky)) then
+        if (me == 0) write(*,'(A,I0,A)') 'par.solver=', sol_op, &
+            ': only KSPPREONLY + PCCHOLESKY (MUMPS) is verified for the distributed loop. Refusing.'
+        flush(6)
+        call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
+    endif
+end subroutine defaultGuard
+
+subroutine defaultLabels(self, kspTypeStr, pcTypeStr)
+    class(ddDriverDefault), intent(inout) :: self
+    character (len = 16), intent(out) :: kspTypeStr, pcTypeStr
+    kspTypeStr = 'preonly'
+    pcTypeStr = 'cholesky'
+end subroutine defaultLabels
+
+subroutine defaultTeardown(self, ksp, Amat)
+    class(ddDriverDefault), intent(inout) :: self
+    KSP, intent(inout) :: ksp
+    Mat, intent(inout) :: Amat
+    PetscErrorCode :: perr
+    call KSPDestroy(ksp, perr)
+    CHKERRA(perr)
+    call MatDestroy(Amat, perr)
+    CHKERRA(perr)
+end subroutine defaultTeardown
+
+end module ddDriver
+
 
 
 subroutine solveTimeLoopPETScDD
@@ -1793,7 +2012,8 @@ subroutine solveTimeLoopPETScDD
 ! are module procedures of ddOutputWriters at the top of this file; ddS2tW, ddS2tRhs,
 ! ddS2tRedistribute, ddS2tA2A, ddS2tSetState, ddS2tBuild, ddS2tApply, ddS2tStations,
 ! ddFltPack, ddFltUnpack, ddFltReverse, ddBoundFtKu and ddFltForward (par.solver = 4) are those of ddS2tOperator;
-! rkRhs, rkStep and rkFinish (par.time_integrator = 2) are those of ddRK45.
+! rkRhs, rkStep and rkFinish (par.time_integrator = 2) are those of ddRK45; the setup of
+! Amat and ksp (drv%options ... drv%teardown) is that of ddDriver.
 !
 ! Numbering. A grid point is owned by the block of the cell it is the lower
 ! corner of. Equations are contiguous per rank, in the rank's own node order;
@@ -1824,24 +2044,24 @@ subroutine solveTimeLoopPETScDD
     use ddOutputWriters
     use ddS2tOperator
     use ddRK45
+    use ddDriver
     use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
     implicit none
 
     Mat                        :: Amat
     Vec                        :: bvec, xvec, xloc, fvec, floc
     KSP                        :: ksp
+    type(ddDriverDefault)      :: drv
     PC                         :: pc
     ISLocalToGlobalMapping     :: l2g
     PetscErrorCode             :: perr
     PetscInt                   :: pnOwn, pnGhost, pneq, pnLoc, pnOwnF, pnGhostF, p6, p24
-    PetscInt, allocatable      :: ghostIdx(:), ghostF(:), nnzD(:), nnzO(:), allLoc(:)
+    PetscInt, allocatable      :: ghostIdx(:), ghostF(:), allLoc(:)
     PetscInt                   :: lidx(24)
     PetscScalar                :: vals(576)
     PetscScalar, pointer       :: parr(:)
     PetscInt                   :: kspIts, totalKSPIts, nKSPSolves, minKSPIts, maxKSPIts
-    PetscInt                   :: itsAtLastProgress, solvesAtLastProgress, kspMaxIts
-    PetscBool                  :: isPreonly, isCholesky
-    PetscBool                  :: icntl14Set
+    PetscInt                   :: itsAtLastProgress, solvesAtLastProgress
     PetscBool                  :: s2tPlantSet
     PetscInt                   :: s2tPlantRow
     integer (kind = 4)         :: s2tPlantLoc
@@ -1849,7 +2069,7 @@ subroutine solveTimeLoopPETScDD
     PetscInt                   :: s2tNanRow
     integer (kind = 4)         :: s2tNanLoc
     KSPConvergedReason         :: kspReason
-    PetscReal                  :: kspRtol, kspAtol, kspDtol
+    PetscReal                  :: kspRtol
     character (len = 16)       :: kspTypeStr, pcTypeStr
     ! par.solver = 4 (slip to traction): the operator from the fault pairs' slip to
     ! their traction, built once on the MUMPS factor, then one matrix-vector product
@@ -2250,24 +2470,8 @@ subroutine solveTimeLoopPETScDD
     if (bp == 5 .or. bp == 7) call ddProfSetup(profN, profI, profP)
     deallocate(nodeAt)
 
-    call MatCreate(PETSC_COMM_WORLD, Amat, perr)
-    CHKERRA(perr)
-    call MatSetSizes(Amat, pnOwn, pnOwn, pneq, pneq, perr)
-    CHKERRA(perr)
-    call MatSetType(Amat, MATAIJ, perr)
-    CHKERRA(perr)
-    ! A hex8 row couples to at most 27 nodes = 81 dofs. Uniform bound, not
-    ! exact; an insufficient bound fails loudly in MatSetValuesLocal.
-    allocate(nnzD(max(1,nOwnEq)), nnzO(max(1,nOwnEq)))
-    nnzD = min(81, nOwnEq)
-    nnzO = min(81, ddGlobal(3) - nOwnEq)
-    call MatSeqAIJSetPreallocation(Amat, 0, nnzD, perr)
-    CHKERRA(perr)
-    call MatMPIAIJSetPreallocation(Amat, 0, nnzD, 0, nnzO, perr)
-    CHKERRA(perr)
-    deallocate(nnzD, nnzO)
-    call MatSetLocalToGlobalMapping(Amat, l2g, l2g, perr)
-    CHKERRA(perr)
+    call drv%options
+    call drv%setupMatrix(Amat, l2g, pnOwn, pneq, nOwnEq)
 
     ! ---- 5. Assembly of own elements; cache what each step reuses ----------
     if (me == 0) write(*,*) '= Assembling own elements on every rank        ='
@@ -2325,50 +2529,13 @@ subroutine solveTimeLoopPETScDD
     CHKERRA(perr)
     call MatAssemblyEnd(Amat, MAT_FINAL_ASSEMBLY, perr)
     CHKERRA(perr)
-    call MatSetOption(Amat, MAT_SPD, PETSC_TRUE, perr)
-    CHKERRA(perr)
-    call MatSetOption(Amat, MAT_SYMMETRIC, PETSC_TRUE, perr)
-    CHKERRA(perr)
+    call drv%afterAssembly(Amat)
     ! Fault-node mass is constant: sum the per-rank parts at the owner, once.
     call ddFltReverse(consm, fvec, nOwnF, nLocF, locFlt)
 
-    call KSPCreate(PETSC_COMM_WORLD, ksp, perr)
-    CHKERRA(perr)
-    call KSPSetOperators(ksp, Amat, Amat, perr)
-    CHKERRA(perr)
-    call KSPSetType(ksp, KSPPREONLY, perr)
-    CHKERRA(perr)
-    call KSPGetPC(ksp, pc, perr)
-    CHKERRA(perr)
-    call PCSetType(pc, PCCHOLESKY, perr)
-    CHKERRA(perr)
-    call PCFactorSetMatSolverType(pc, MATSOLVERMUMPS, perr)
-    CHKERRA(perr)
-    ! Owner decision 2A: MUMPS workspace ICNTL(14) defaults to 100 (MUMPS
-    ! itself: 20, as measured on 1.24.5); Vista fails at the MUMPS default from 64 ranks. A user
-    ! -mat_mumps_icntl_14 (command line or PETSC_OPTIONS) wins.
-    call PetscOptionsHasName(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-mat_mumps_icntl_14', icntl14Set, perr)
-    CHKERRA(perr)
-    if (.not. icntl14Set) then
-        call PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mat_mumps_icntl_14', '100', perr)
-        CHKERRA(perr)
-    end if
-    call KSPSetFromOptions(ksp, perr)
-    CHKERRA(perr)
-    call PetscObjectTypeCompare(ksp, KSPPREONLY, isPreonly, perr)
-    CHKERRA(perr)
-    call PetscObjectTypeCompare(pc, PCCHOLESKY, isCholesky, perr)
-    CHKERRA(perr)
-    call KSPGetTolerances(ksp, kspRtol, kspAtol, kspDtol, kspMaxIts, perr)
-    CHKERRA(perr)
-    if (.not. (isPreonly .and. isCholesky)) then
-        if (me == 0) write(*,'(A,I0,A)') 'par.solver=', sol_op, &
-            ': only KSPPREONLY + PCCHOLESKY (MUMPS) is verified for the distributed loop. Refusing.'
-        flush(6)
-        call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
-    endif
-    kspTypeStr = 'preonly'
-    pcTypeStr = 'cholesky'
+    call drv%setupKSP(Amat, ksp, pc)
+    call drv%guard(ksp, pc, kspRtol)
+    call drv%labels(kspTypeStr, pcTypeStr)
 
     call cpu_time(startTime)
     call KSPSetUp(ksp, perr)
@@ -2747,10 +2914,7 @@ subroutine solveTimeLoopPETScDD
     CHKERRA(perr)
     call VecDestroy(xvec, perr)
     CHKERRA(perr)
-    call KSPDestroy(ksp, perr)
-    CHKERRA(perr)
-    call MatDestroy(Amat, perr)
-    CHKERRA(perr)
+    call drv%teardown(ksp, Amat)
     call PetscFinalize(perr)
     CHKERRA(perr)
 

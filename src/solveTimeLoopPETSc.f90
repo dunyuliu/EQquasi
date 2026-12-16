@@ -90,6 +90,7 @@ subroutine solveTimeLoopPETSc
     use petscksp
     use globalvar, gv_mat => mat
     use onFaultHelpers
+    use ddDriver, only: ddDriverBase, ddDriverDefault
     implicit none
 
     Mat                        :: Amat
@@ -114,8 +115,8 @@ subroutine solveTimeLoopPETSc
     PetscReal                  :: kspRtol, kspAtol, kspDtol
     PetscInt                   :: kspMaxIts
     PetscBool                  :: isPreonly, isCholesky, isCG, isGAMG
-    PetscBool                  :: icntl14Set
     KSPConvergedReason         :: kspReason
+    class(ddDriverBase), allocatable :: drv
     PetscInt                   :: maxRowNnz
     PetscInt                   :: matLocalRows, matLocalCols
 
@@ -400,44 +401,12 @@ subroutine solveTimeLoopPETSc
     call VecZeroEntries(xvec, perr)
     CHKERRA(perr)
 
-    call KSPCreate(PETSC_COMM_WORLD, ksp, perr)
-    CHKERRA(perr)
-    call KSPSetOperators(ksp, Amat, Amat, perr)
-    CHKERRA(perr)
-    call KSPSetType(ksp, KSPPREONLY, perr)
-    CHKERRA(perr)
-    call KSPGetPC(ksp, pc, perr)
-    CHKERRA(perr)
-    ! NOT PCLU: read against PETSc 3.25.5 src/mat/impls/aij/mpi/mumps
-    ! (MatGetFactor_aij_mumps) shows MAT_FACTOR_LU on a MATAIJ hardcodes
-    ! mumps->sym = 0 (general unsymmetric) UNCONDITIONALLY, ignoring
-    ! MAT_SPD/MAT_SYMMETRIC entirely -- confirmed empirically too: with
-    ! PCLU, MUMPS's own -ksp_view reported "structural symmetry ... 3%"
-    ! (i.e. it silently treated our upper-triangular-only input as if it
-    ! were the full unsymmetric matrix, factorizing the wrong system and
-    ! producing a plausible-looking but physically wrong solution). Only
-    ! MAT_FACTOR_CHOLESKY honors A->spd to select mumps->sym = 1, which is
-    ! the SYM=1 the raw mumps_par%SYM = 1 call actually uses. PCCHOLESKY
-    ! is therefore the PETSc equivalent that reaches the same MUMPS code
-    ! path, not PCLU as PATHWAY_FORWARD's row 8a note literally says.
-    call PCSetType(pc, PCCHOLESKY, perr)
-    CHKERRA(perr)
-    call PCFactorSetMatSolverType(pc, MATSOLVERMUMPS, perr)
-    CHKERRA(perr)
-    ! Owner decision 2A: MUMPS workspace ICNTL(14) defaults to 100 (MUMPS
-    ! itself: 20, as measured on 1.24.5); Vista fails at the MUMPS default from 64 ranks. A user
-    ! -mat_mumps_icntl_14 (command line or PETSC_OPTIONS) wins.
-    call PetscOptionsHasName(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-mat_mumps_icntl_14', icntl14Set, perr)
-    CHKERRA(perr)
-    if (.not. icntl14Set) then
-        call PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mat_mumps_icntl_14', '100', perr)
-        CHKERRA(perr)
-    end if
-    ! Runtime overrides (e.g. -ksp_view, or a different -pc_type for row
-    ! 8b) are applied on top of the hardcoded defaults above, never
-    ! instead of them.
-    call KSPSetFromOptions(ksp, perr)
-    CHKERRA(perr)
+    ! KSP chain bound to the default driver (ddDriver, solveTimeLoopPETScDD.f90): KSPPREONLY + PCCHOLESKY
+    ! with MATSOLVERMUMPS (not PCLU: only MAT_FACTOR_CHOLESKY selects MUMPS SYM=1, read against PETSc
+    ! 3.25.5 MatGetFactor_aij_mumps), ICNTL(14) = 100 unless the user sets it (owner decision 2A),
+    ! then KSPSetFromOptions so runtime overrides apply on top of these defaults.
+    allocate(ddDriverDefault :: drv)
+    call drv%setupKSP(Amat, ksp, pc)
 
     call PetscObjectTypeCompare(ksp, KSPPREONLY, isPreonly, perr)
     CHKERRA(perr)
@@ -647,11 +616,8 @@ subroutine solveTimeLoopPETSc
             ! bvec/xvec are PETSC_COMM_WORLD objects, not just rank 0 (row
             ! 8a's `if (me.eq.0)` guard here would hang every other rank
             ! waiting on a call that never comes).
-            call KSPSolve(ksp, bvec, xvec, perr)
-            CHKERRA(perr)
+            call drv%solve(ksp, bvec, xvec, kspReason, kspIts)
             ! Rule 2: a solve that did not converge is not a solution.
-            call KSPGetConvergedReason(ksp, kspReason, perr)
-            CHKERRA(perr)
             ! KSPConvergedReason is a Fortran derived type (type(eKSPConvergedReason),
             ! petsc/finclude/petscksp.h), not a plain integer -- petscksp.mod
             ! only defines ==/ /= for it, not <, so the raw integer code
@@ -670,8 +636,6 @@ subroutine solveTimeLoopPETSc
             ! reports 1). Logged even in the LU/Cholesky-default case,
             ! since a stray non-1 there would itself be a bug worth
             ! seeing.
-            call KSPGetIterationNumber(ksp, kspIts, perr)
-            CHKERRA(perr)
 
             ! Gather the distributed solution back to a full copy on rank 0
             ! (xvecSeq, via the VecScatterCreateToZero context built once
@@ -686,10 +650,7 @@ subroutine solveTimeLoopPETSc
             CHKERRA(perr)
 
             if (me.eq.0) then
-                totalKSPIts = totalKSPIts + kspIts
-                nKSPSolves = nKSPSolves + 1
-                minKSPIts = min(minKSPIts, kspIts)
-                maxKSPIts = max(maxKSPIts, kspIts)
+                call drv%recordSolve(kspIts, totalKSPIts, nKSPSolves, minKSPIts, maxKSPIts)
 
                 call VecGetArray(xvecSeq, parr, perr)
                 CHKERRA(perr)
@@ -807,6 +768,7 @@ subroutine solveTimeLoopPETSc
     CHKERRA(perr)
     call KSPDestroy(ksp, perr)
     CHKERRA(perr)
+    deallocate(drv)
     call MatDestroy(Amat, perr)
     CHKERRA(perr)
 

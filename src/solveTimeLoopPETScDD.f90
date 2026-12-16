@@ -1843,18 +1843,8 @@ end interface
 contains
 
 subroutine defaultOptions(self)
-    ! Owner decision 2A: MUMPS workspace ICNTL(14) defaults to 100 (MUMPS
-    ! itself: 20, as measured on 1.24.5); Vista fails at the MUMPS default from 64 ranks. A user
-    ! -mat_mumps_icntl_14 (command line or PETSC_OPTIONS) wins.
+    ! Intentionally empty: the default driver has no options; later drivers override this binding.
     class(ddDriverDefault), intent(inout) :: self
-    PetscBool :: icntl14Set
-    PetscErrorCode :: perr
-    call PetscOptionsHasName(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-mat_mumps_icntl_14', icntl14Set, perr)
-    CHKERRA(perr)
-    if (.not. icntl14Set) then
-        call PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mat_mumps_icntl_14', '100', perr)
-        CHKERRA(perr)
-    end if
 end subroutine defaultOptions
 
 subroutine defaultSetupMatrix(self, Amat, l2g, pnOwn, pneq, nOwnEq)
@@ -1901,6 +1891,7 @@ subroutine defaultSetupKSP(self, Amat, ksp, pc)
     Mat, intent(inout) :: Amat
     KSP, intent(inout) :: ksp
     PC, intent(inout) :: pc
+    PetscBool :: icntl14Set
     PetscErrorCode :: perr
     call KSPCreate(PETSC_COMM_WORLD, ksp, perr)
     CHKERRA(perr)
@@ -1914,6 +1905,15 @@ subroutine defaultSetupKSP(self, Amat, ksp, pc)
     CHKERRA(perr)
     call PCFactorSetMatSolverType(pc, MATSOLVERMUMPS, perr)
     CHKERRA(perr)
+    ! Owner decision 2A: MUMPS workspace ICNTL(14) defaults to 100 (MUMPS
+    ! itself: 20, as measured on 1.24.5); Vista fails at the MUMPS default from 64 ranks. A user
+    ! -mat_mumps_icntl_14 (command line or PETSC_OPTIONS) wins.
+    call PetscOptionsHasName(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-mat_mumps_icntl_14', icntl14Set, perr)
+    CHKERRA(perr)
+    if (.not. icntl14Set) then
+        call PetscOptionsSetValue(PETSC_NULL_OPTIONS, '-mat_mumps_icntl_14', '100', perr)
+        CHKERRA(perr)
+    end if
     call KSPSetFromOptions(ksp, perr)
     CHKERRA(perr)
 end subroutine defaultSetupKSP

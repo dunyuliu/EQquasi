@@ -7,4 +7,6 @@
 - [`research_2026-12-14_round1.md`](research_2026-12-14_round1.md) -- research round 1 after v1.27.0: routes, a Schur-build model benchmark, ranking.
 - [`research_2026-12-15_round2.md`](research_2026-12-15_round2.md) -- research round 2: refactor step 2 kept, Schur build measured on the code's matrix, next slice.
 
+- [`release_notes_v1.27.5.md`](release_notes_v1.27.5.md) -- v1.27.5 release notes: the refactor batch 1.27.1 to 1.27.5, tag target `1e56f60`.
+
 User documentation is the MkDocs site under `docs/user/`.

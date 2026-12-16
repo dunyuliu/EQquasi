@@ -1758,6 +1758,10 @@ end module ddRK45
 ! solution stay in solveTimeLoopPETScDD. The solver-4 slip-to-traction branch (ddS2tBuild,
 ! ddS2tApply, ddS2tStations) also stays in the loop: a driver that replaces the solve and
 ! the traction pair overrides both bindings.
+! Factor contract: the after-factor binding returns the factor handle as an out argument
+! (Fmm, intent(inout)); the driver owns no factor component. Decided under the 2026-12-02
+! delegation, option A (out argument) over option B (a driver-owned component with a
+! getter); B is taken when a second driver needs it.
 #include <petsc/finclude/petscksp.h>
 module ddDriver
 use petscksp
@@ -2146,7 +2150,7 @@ subroutine solveTimeLoopPETScDD
     Mat                        :: Amat
     Vec                        :: bvec, xvec, xloc, fvec, floc
     KSP                        :: ksp
-    type(ddDriverDefault)      :: drv
+    class(ddDriverBase), allocatable :: drv
     PC                         :: pc
     ISLocalToGlobalMapping     :: l2g
     PetscErrorCode             :: perr
@@ -2565,6 +2569,8 @@ subroutine solveTimeLoopPETScDD
     if (bp == 5 .or. bp == 7) call ddProfSetup(profN, profI, profP)
     deallocate(nodeAt)
 
+    ! The default driver is allocated here; a later driver is allocated here instead.
+    allocate(ddDriverDefault :: drv)
     call drv%options
     call drv%setupMatrix(Amat, l2g, pnOwn, pneq, nOwnEq)
 
@@ -3001,6 +3007,7 @@ subroutine solveTimeLoopPETScDD
     call VecDestroy(xvec, perr)
     CHKERRA(perr)
     call drv%teardown(ksp, Amat)
+    deallocate(drv)
     call PetscFinalize(perr)
     CHKERRA(perr)
 

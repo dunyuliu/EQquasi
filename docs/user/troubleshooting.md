@@ -103,6 +103,17 @@ codes. The launcher normally passes the code through as the exit status.
   that fires). The test suite uses it to show that a NaN in the operator
   aborts. Remove it from `PETSC_OPTIONS` for a production run; a row outside
   the operator stops the run.
+* `EQ_S2T_SCHUR ncol=<n> rank0_dense_GB=<g>` (`solver = 4`): the PETSc option
+  `-eq_s2t_schur` (opt-in, off when absent; read only with `solver = 4`, other
+  solvers do not read it) builds the slip-to-traction operator from one MUMPS Schur-complement
+  factorization instead of one solve per fault-pair dof. The far-field column
+  is still one solve, and the station rows take one solve per station dof. The
+  operator agrees with the default build to round-off, not bit for bit, and the
+  operator check above applies to it unchanged. Rank 0 holds the whole dense
+  operator during the build, `rank0_dense_GB` = (number of fault-pair dofs)^2 x
+  8 bytes (1.03 GB for `test.bp5.qdc.2000`). Set it with
+  `PETSC_OPTIONS="-eq_s2t_schur"` before `bash run.sh`; `-eq_s2t_schur false`
+  is the same as leaving it out.
 * `par.solver=3: more blocks than cells in a direction`: too many MPI ranks
   for the mesh. Lower `HPC_ncpu`.
 * `par.solver=3: fault N is not one rectangle of nodes on a single interior

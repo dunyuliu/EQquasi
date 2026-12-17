@@ -681,10 +681,13 @@ end subroutine ddS2tSetState
 subroutine ddS2tBuild(pc, fvec, bvec, xvec, Fmm, pnOwn, pneq, pnLoc, allLoc, nOwnF, nLocF, locFlt, nBE, beEl, beIdx, beEs, &
     rloc, uloc, lbase, nLocDof, stnNode, &
     s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, s2tS, s2tC, s2tGall, s2tOwn, s2tY, s2tYall, s2tPair, &
-    s2tSu, s2tCu, s2tU, s2tUprev, s2tBuildSec)
+    s2tSu, s2tCu, s2tU, s2tUprev, s2tBuildSec, farOnly)
     ! Dense S (6*nOwnF local rows per rank, s2tNcol columns) and the far-field
     ! column s2tC, by MatMatTransposeSolve on the MUMPS factor, 32 columns per
     ! batch; the right-hand sides are sparse and go in as a transposed AIJ block.
+    ! farOnly (the Schur driver, -eq_s2t_schur): only the far-field column (s2tC,
+    ! s2tCu) is solved, s2tS and s2tSu stay zero, and the routine returns before the
+    ! redistribution; ddS2tSchurFill fills them and redistributes.
     use globalvar, only: dp, me, nprocs, IERR, ndof, nee, numnp, n4out, nsmp, id, itag, consf, constmp
     use petscksp
     use mpi
@@ -704,9 +707,11 @@ subroutine ddS2tBuild(pc, fvec, bvec, xvec, Fmm, pnOwn, pneq, pnLoc, allLoc, nOw
     logical, allocatable, intent(inout) :: s2tPair(:)
     real (kind = dp), allocatable, intent(inout) :: s2tSu(:,:), s2tCu(:), s2tU(:), s2tUprev(:)
     real (kind = dp), intent(inout) :: s2tBuildSec
+    logical, intent(in) :: farOnly
     PetscErrorCode :: perr
     PetscScalar, pointer :: parr(:)
     character (len = 16) :: pcTypeStr
+    integer (kind = 4) :: gc0
     integer (kind = 4) :: i, r, ntag
     real (kind = dp) :: elemu(nee)
     integer (kind = 4), parameter :: nbat0 = 32
@@ -776,12 +781,17 @@ subroutine ddS2tBuild(pc, fvec, bvec, xvec, Fmm, pnOwn, pneq, pnLoc, allLoc, nOw
     call MatDuplicate(Bmm, MAT_DO_NOT_COPY_VALUES, Xmm, perr)
     CHKERRA(perr)
     nbat = (s2tNcol + 1 + nbat0 - 1)/nbat0
+    gc0 = 0
+    if (farOnly) then
+        nbat = 1
+        gc0 = s2tNcol
+    endif
     cap = 4096
     allocate(lrow(cap), lcol(cap), lval(cap))
     do ibat = 1, nbat
         nlz = 0
         do kk = 1, nbat0
-            gc = (ibat-1)*nbat0 + kk - 1
+            gc = gc0 + (ibat-1)*nbat0 + kk - 1
             call ddS2tSetState(gc, s2tNcol, s2tDsp, fvec, nOwnF, nLocF, locFlt)
             call ddS2tRhs(nBE, beEl, beIdx, beEs, rloc, ntag, elemu)
             call VecZeroEntries(bvec, perr)
@@ -862,7 +872,7 @@ subroutine ddS2tBuild(pc, fvec, bvec, xvec, Fmm, pnOwn, pneq, pnLoc, allLoc, nOw
             CHKERRA(perr)
             deallocate(rcnt, rdsp, grow, gcol, gval, dnzA, onzA)
         do kk = 1, nbat0
-            gc = (ibat-1)*nbat0 + kk - 1
+            gc = gc0 + (ibat-1)*nbat0 + kk - 1
             if (gc > s2tNcol) cycle
             pk = kk - 1
             call MatDenseGetColumnVecRead(Xmm, pk, vcol, perr)
@@ -932,6 +942,10 @@ subroutine ddS2tBuild(pc, fvec, bvec, xvec, Fmm, pnOwn, pneq, pnLoc, allLoc, nOw
     enddo
     call MatDestroy(Bmm, perr)
     call MatDestroy(Xmm, perr)
+    if (farOnly) then
+        s2tBuildSec = MPI_Wtime() - t0
+        return
+    endif
     ! The build solves leave the last column in uloc; step 1 takes its
     ! velocity from uloc - uprev, which must start from zero as in the exact path.
     uloc = 0.0d0
@@ -940,6 +954,382 @@ subroutine ddS2tBuild(pc, fvec, bvec, xvec, Fmm, pnOwn, pneq, pnLoc, allLoc, nOw
     if (me == 0) write(*,'(A,ES13.5,2I8)') 'EQ_S2T built sec ncol nbat ', s2tBuildSec, s2tNcol, nbat
     flush(6)
 end subroutine ddS2tBuild
+
+subroutine ddS2tSchurFill(Amat, Fmm, l2g, fvec, xvec, pnOwn, pneq, pnLoc, allLoc, nOwnEq, nOwnF, nLocF, locFlt, &
+    nBE, beEl, beIdx, beEs, uloc, lbase, stnNode, s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, &
+    s2tS, s2tC, s2tY, s2tYall, s2tSu, s2tBuildSec)
+    ! The Schur driver's operator (-eq_s2t_schur, ddDriverSchur), after ddS2tBuild with
+    ! farOnly (the far-field column s2tC, s2tCu is solved there; s2tS, s2tSu are zero).
+    !
+    ! S block: K2 is the stiffness over the free dofs (Amat) plus the s2tNcol fault-pair
+    ! dofs (rows and columns from the cached element stiffness beEs). One MUMPS Cholesky
+    ! factorization of K2 with the fault-pair dofs as the Schur set gives the dense
+    ! Schur complement Sc = K_CC - K_CF K_FF^-1 K_FC. The solve-built column for unit
+    ! pair dof c is u_F = -K_FF^-1 K_FC e_c (ddS2tRhs), traction = -(K_CF u_F + K_CC e_c)
+    ! (ddBoundFtKu), i.e. -Sc e_c, so s2tS = -1 x Sc (a sign flip, exact).
+    ! K2 layout: rank 0 owns its free rows, then the s2tNcol pair rows (global pair
+    ! order of s2tDsp); the other ranks own their free rows, shifted up by s2tNcol. The
+    ! Schur index set lives on rank 0 only: PETSc 3.25.5 aborts on a distributed Schur
+    ! set (src/mat/impls/aij/mpi/mumps/impl/imumps.c:2710-2712) and returns Sc whole on
+    ! rank 0. Rank-0 memory of Sc: s2tNcol^2 x 8 bytes (11346 pair dofs: 1.03 GB), held
+    ! while the columns are sent out in chunks of cb.
+    !
+    ! Which triangle of Sc is valid (PETSc 3.25.5, impl/imumps.c; MUMPS ICNTL(19)):
+    ! - 1 rank: PETSc sets ICNTL(19) = 2 for a Cholesky factor (imumps.c:2717); MUMPS
+    !   returns the lower triangle by columns, copied as is into the column-major
+    !   dense Sc (imumps.c:2555): the LOWER triangle is valid.
+    ! - more than 1 rank: PETSc sets ICNTL(19) = 1, Sc centralized on the host
+    !   (imumps.c:2709); MUMPS returns the lower triangle by rows (imumps.c:3317), which
+    !   read column-major is the upper triangle. PETSc's in-place MatTranspose meant to
+    !   fix that (imumps.c:2557-2559) does nothing here: K2 is flagged MAT_SPD, so the
+    !   factor has sym = 1 (imumps.c:3804) and F->schur is flagged MAT_SPD
+    !   (imumps.c:3274, which sets MAT_SYMMETRIC, matrix.c MatSetOption case MAT_SPD),
+    !   and MatTranspose skips an in-place transpose of a symmetric matrix
+    !   (src/mat/interface/matrix.c:5449, MatTranspose_Private). The UPPER triangle is valid.
+    ! The rule holds only with K2 flagged MAT_SPD, set below.
+    !
+    ! Station rows: s2tSu(s,c) = e_s^T K_FF^-1 (-K_FC e_c) = -(K_FF^-1 e_s)^T K_FC e_c
+    ! (K_FF symmetric: Amat is assembled from one triangle of each element matrix and
+    ! flagged MAT_SPD), so one solve per station dof on the ordinary factor Fmm replaces
+    ! one solve per pair dof; K_FC enters as in ddS2tRhs. Every failure aborts.
+    use globalvar, only: dp, me, nprocs, IERR, ndof, nee, numnp, n4out, id, ien
+    use petscksp
+    use mpi
+    implicit none
+    Mat :: Amat, Fmm
+    ISLocalToGlobalMapping :: l2g
+    Vec :: fvec, xvec
+    PetscInt, intent(in) :: pnOwn, pneq, pnLoc
+    PetscInt, intent(in) :: allLoc(:)
+    integer (kind = 4), intent(in) :: nOwnEq, nOwnF, nLocF, locFlt(:,:), nBE, beEl(:), beIdx(:,:), lbase(:)
+    real (kind = dp), intent(in) :: beEs(:,:,:)
+    real (kind = dp), intent(inout) :: uloc(:)
+    integer (kind = 4), allocatable, intent(in) :: stnNode(:)
+    integer (kind = 4), allocatable, intent(inout) :: s2tCnt(:), s2tDsp(:), s2tCntB(:), s2tDspB(:)
+    integer (kind = 4), intent(inout) :: s2tNrB
+    integer (kind = 4), intent(in) :: s2tNcol, s2tNst
+    real (kind = dp), allocatable, intent(inout) :: s2tS(:,:), s2tC(:), s2tY(:), s2tYall(:), s2tSu(:,:)
+    real (kind = dp), intent(inout) :: s2tBuildSec
+    integer (kind = 4), parameter :: cb = 64
+    Mat :: K2, Fs, Ssc, Bst, Xst
+    IS :: isc
+    MatFactorInfo :: finfo
+    MatFactorSchurStatus :: sst
+    Vec :: vcol, xloc, floc
+    PetscErrorCode :: perr
+    PetscInt :: pnl2, pN2, prow, pnc, pnis, rs, re, pnst, pk, g1, g2, pone, p1, pinfo
+    PetscCount :: pncoo
+    PetscInt, pointer :: pcols(:)
+    PetscScalar, pointer :: pvals(:), sa(:,:), parr(:)
+    PetscInt, allocatable :: ci(:), cj(:), gfree(:), cis(:)
+    PetscScalar, allocatable :: cv(:)
+    PetscScalar :: vv(1)
+    PetscInt :: ri(1), cc(1)
+    real (kind = dp), allocatable :: cidx(:,:), sbuf(:,:), su(:,:), suG(:,:)
+    integer (kind = 8), allocatable :: gstL(:), gst(:)
+    integer (kind = 4) :: n0, b, m1, m2, n1, n2, j1, j2, ipass, c0, nc, kk, jg, ig, il, ie, ii, ll, jj, nn, nr, r, c
+    integer (kind = 8) :: ncoo
+    logical :: c1, c2, lowerValid
+    real (kind = dp) :: t0, tSym, tNum, wv
+    t0 = MPI_Wtime()
+    if (me == 0) write(*,'(A,I0,A,F0.3)') 'EQ_S2T_SCHUR ncol=', s2tNcol, ' rank0_dense_GB=', &
+        8.0d0*dble(s2tNcol)*dble(s2tNcol)/1.0d9
+    flush(6)
+    ! ---- K2 ------------------------------------------------------------------
+    n0 = nOwnEq
+    call MPI_Bcast(n0, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, IERR)
+    allocate(gfree(max(1,size(allLoc))))
+    call ISLocalToGlobalMappingApply(l2g, pnLoc, allLoc, gfree, perr)
+    CHKERRA(perr)
+    ! global pair column (0-based, order of s2tDsp) of every local fault-pair dof, else -1
+    allocate(cidx(ndof,numnp))
+    cidx = -1.0d0
+    call VecGhostGetLocalForm(fvec, floc, perr)
+    CHKERRA(perr)
+    call VecGetArray(floc, parr, perr)
+    CHKERRA(perr)
+    parr = -1.0d0
+    do ii = 1, 6*nOwnF
+        parr(ii) = dble(s2tDsp(me) + ii - 1)
+    enddo
+    call VecRestoreArray(floc, parr, perr)
+    CHKERRA(perr)
+    call VecGhostRestoreLocalForm(fvec, floc, perr)
+    CHKERRA(perr)
+    call VecGhostUpdateBegin(fvec, INSERT_VALUES, SCATTER_FORWARD, perr)
+    CHKERRA(perr)
+    call VecGhostUpdateEnd(fvec, INSERT_VALUES, SCATTER_FORWARD, perr)
+    CHKERRA(perr)
+    call ddFltUnpack(cidx, 1, nLocF, fvec, locFlt)
+    call MatGetOwnershipRange(Amat, rs, re, perr)
+    CHKERRA(perr)
+    do ipass = 1, 2
+        ncoo = 0
+        do prow = rs, re - 1
+            call MatGetRow(Amat, prow, pnc, pcols, pvals, perr)
+            CHKERRA(perr)
+            if (ipass == 2) then
+                do ii = 1, int(pnc)
+                    ci(ncoo+ii) = k2Free(prow)
+                    cj(ncoo+ii) = k2Free(pcols(ii))
+                    cv(ncoo+ii) = pvals(ii)
+                enddo
+            endif
+            ncoo = ncoo + pnc
+            call MatRestoreRow(Amat, prow, pnc, pcols, pvals, perr)
+            CHKERRA(perr)
+        enddo
+        do b = 1, nBE
+            do m1 = 1, nee
+                n1 = ien((m1-1)/ndof+1, beEl(b))
+                j1 = mod(m1-1,ndof) + 1
+                if (beIdx(m1,b) > 0) then
+                    g1 = k2Free(gfree(beIdx(m1,b)))
+                    c1 = .false.
+                elseif (cidx(j1,n1) >= 0.0d0) then
+                    g1 = n0 + int(cidx(j1,n1) + 0.5d0)
+                    c1 = .true.
+                else
+                    cycle
+                endif
+                do m2 = 1, nee
+                    n2 = ien((m2-1)/ndof+1, beEl(b))
+                    j2 = mod(m2-1,ndof) + 1
+                    if (beIdx(m2,b) > 0) then
+                        g2 = k2Free(gfree(beIdx(m2,b)))
+                        c2 = .false.
+                    elseif (cidx(j2,n2) >= 0.0d0) then
+                        g2 = n0 + int(cidx(j2,n2) + 0.5d0)
+                        c2 = .true.
+                    else
+                        cycle
+                    endif
+                    if (.not. (c1 .or. c2)) cycle
+                    ncoo = ncoo + 1
+                    if (ipass == 2) then
+                        ci(ncoo) = g1
+                        cj(ncoo) = g2
+                        cv(ncoo) = beEs(m1,m2,b)
+                    endif
+                enddo
+            enddo
+        enddo
+        if (ipass == 1) then
+            allocate(ci(max(1_8,ncoo)), cj(max(1_8,ncoo)), cv(max(1_8,ncoo)), stat = ie)
+            if (ie /= 0) call schurAbort('cannot allocate the K2 triplets')
+        endif
+    enddo
+    pncoo = ncoo
+    pnl2 = pnOwn
+    if (me == 0) pnl2 = pnOwn + s2tNcol
+    pN2 = pneq + s2tNcol
+    call MatCreate(PETSC_COMM_WORLD, K2, perr)
+    CHKERRA(perr)
+    call MatSetSizes(K2, pnl2, pnl2, pN2, pN2, perr)
+    CHKERRA(perr)
+    call MatSetType(K2, MATAIJ, perr)
+    CHKERRA(perr)
+    call MatSetPreallocationCOO(K2, pncoo, ci, cj, perr)
+    CHKERRA(perr)
+    call MatSetValuesCOO(K2, cv, ADD_VALUES, perr)
+    CHKERRA(perr)
+    deallocate(ci, cj, cv)
+    ! MAT_SPD makes the factor sym = 1, which the triangle rule above depends on.
+    call MatSetOption(K2, MAT_SPD, PETSC_TRUE, perr)
+    CHKERRA(perr)
+    call MatSetOption(K2, MAT_SYMMETRIC, PETSC_TRUE, perr)
+    CHKERRA(perr)
+    ! ---- one factorization, the fault-pair dofs as the Schur set (rank 0) -----
+    pnis = 0
+    if (me == 0) pnis = s2tNcol
+    allocate(cis(max(1,int(pnis))))
+    do ii = 1, int(pnis)
+        cis(ii) = n0 + ii - 1
+    enddo
+    call ISCreateGeneral(PETSC_COMM_WORLD, pnis, cis, PETSC_COPY_VALUES, isc, perr)
+    CHKERRA(perr)
+    call MatGetFactor(K2, MATSOLVERMUMPS, MAT_FACTOR_CHOLESKY, Fs, perr)
+    CHKERRA(perr)
+    call MatFactorSetSchurIS(Fs, isc, perr)
+    CHKERRA(perr)
+    call MatFactorInfoInitialize(finfo, perr)
+    CHKERRA(perr)
+    tSym = MPI_Wtime()
+    call MatCholeskyFactorSymbolic(Fs, K2, PETSC_NULL_IS, finfo, perr)
+    CHKERRA(perr)
+    tSym = MPI_Wtime() - tSym
+    tNum = MPI_Wtime()
+    call MatCholeskyFactorNumeric(Fs, K2, finfo, perr)
+    CHKERRA(perr)
+    tNum = MPI_Wtime() - tNum
+    ! a failed MUMPS factorization is only flagged, not raised (imumps.c:2529-2544)
+    p1 = 1
+    call MatMumpsGetInfog(Fs, p1, pinfo, perr)
+    CHKERRA(perr)
+    if (pinfo < 0) call schurAbort('the MUMPS Schur factorization failed (INFOG(1) < 0)')
+    lowerValid = (nprocs == 1)
+    nr = 6*nOwnF
+    if (me == 0) then
+        call MatFactorGetSchurComplement(Fs, Ssc, sst, perr)
+        CHKERRA(perr)
+        if (PetscObjectIsNull(Ssc)) call schurAbort('MUMPS returned no Schur complement')
+        call MatDenseGetArrayRead(Ssc, sa, perr)
+        CHKERRA(perr)
+        if (size(sa,1) /= s2tNcol .or. size(sa,2) /= s2tNcol) call schurAbort('the Schur complement is not ncol x ncol')
+    endif
+    allocate(sbuf(s2tNcol,cb), stat = ie)
+    if (ie /= 0) call schurAbort('cannot allocate the column chunk')
+    do c0 = 1, s2tNcol, cb
+        nc = min(cb, s2tNcol-c0+1)
+        if (me == 0) then
+            do kk = 1, nc
+                jg = c0 + kk - 1
+                if (lowerValid) then
+                    do ig = 1, s2tNcol
+                        sbuf(ig,kk) = -sa(max(ig,jg), min(ig,jg))
+                    enddo
+                else
+                    do ig = 1, s2tNcol
+                        sbuf(ig,kk) = -sa(min(ig,jg), max(ig,jg))
+                    enddo
+                endif
+            enddo
+        endif
+        call MPI_Bcast(sbuf, s2tNcol*nc, MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, IERR)
+        do kk = 1, nc
+            jg = c0 + kk - 1
+            do il = 1, nr
+                s2tS(il,jg) = sbuf(s2tDsp(me)+il,kk)
+            enddo
+        enddo
+    enddo
+    deallocate(sbuf)
+    if (me == 0) then
+        call MatDenseRestoreArrayRead(Ssc, sa, perr)
+        CHKERRA(perr)
+        call MatFactorRestoreSchurComplement(Fs, Ssc, sst, perr)
+        CHKERRA(perr)
+    endif
+    deallocate(cis)
+    call ISDestroy(isc, perr)
+    CHKERRA(perr)
+    call MatDestroy(Fs, perr)
+    CHKERRA(perr)
+    call MatDestroy(K2, perr)
+    CHKERRA(perr)
+    ! ---- station rows, one solve per station dof on Fmm ----------------------
+    if (s2tNst > 0) then
+        allocate(gstL(s2tNst), gst(s2tNst))
+        gstL = -1
+        do ll = 1, n4out
+            jj = stnNode(ll)
+            if (jj > 0) then
+                if (id(1,jj) > 0) then
+                    do nn = 1, ndof
+                        gstL(ndof*(ll-1)+nn) = int(gfree(lbase(jj)+nn), 8)
+                    enddo
+                endif
+            endif
+        enddo
+        call MPI_Allreduce(gstL, gst, s2tNst, MPI_INTEGER8, MPI_MAX, MPI_COMM_WORLD, IERR)
+        pnst = s2tNst
+        call MatCreateDense(PETSC_COMM_WORLD, pnOwn, PETSC_DECIDE, pneq, pnst, PETSC_NULL_SCALAR_ARRAY, Bst, perr)
+        CHKERRA(perr)
+        call MatGetOwnershipRange(Bst, rs, re, perr)
+        CHKERRA(perr)
+        pone = 1
+        vv(1) = 1.0d0
+        do r = 1, s2tNst
+            if (gst(r) >= int(rs, 8) .and. gst(r) < int(re, 8)) then
+                ri(1) = gst(r)
+                cc(1) = r - 1
+                call MatSetValues(Bst, pone, ri, pone, cc, vv, INSERT_VALUES, perr)
+                CHKERRA(perr)
+            endif
+        enddo
+        call MatAssemblyBegin(Bst, MAT_FINAL_ASSEMBLY, perr)
+        CHKERRA(perr)
+        call MatAssemblyEnd(Bst, MAT_FINAL_ASSEMBLY, perr)
+        CHKERRA(perr)
+        call MatDuplicate(Bst, MAT_DO_NOT_COPY_VALUES, Xst, perr)
+        CHKERRA(perr)
+        call MatMatSolve(Fmm, Bst, Xst, perr)
+        CHKERRA(perr)
+        allocate(su(s2tNst,s2tNcol), suG(s2tNst,s2tNcol), stat = ie)
+        if (ie /= 0) call schurAbort('cannot allocate the station rows')
+        su = 0.0d0
+        do r = 1, s2tNst
+            if (gst(r) < 0) cycle
+            pk = r - 1
+            call MatDenseGetColumnVecRead(Xst, pk, vcol, perr)
+            CHKERRA(perr)
+            call VecCopy(vcol, xvec, perr)
+            CHKERRA(perr)
+            call MatDenseRestoreColumnVecRead(Xst, pk, vcol, perr)
+            CHKERRA(perr)
+            call VecGhostUpdateBegin(xvec, INSERT_VALUES, SCATTER_FORWARD, perr)
+            CHKERRA(perr)
+            call VecGhostUpdateEnd(xvec, INSERT_VALUES, SCATTER_FORWARD, perr)
+            CHKERRA(perr)
+            call VecGhostGetLocalForm(xvec, xloc, perr)
+            CHKERRA(perr)
+            call VecGetArray(xloc, parr, perr)
+            CHKERRA(perr)
+            do b = 1, nBE
+                do m1 = 1, nee
+                    if (beIdx(m1,b) <= 0) cycle
+                    wv = parr(beIdx(m1,b))
+                    do m2 = 1, nee
+                        if (beIdx(m2,b) /= 0) cycle
+                        n2 = ien((m2-1)/ndof+1, beEl(b))
+                        j2 = mod(m2-1,ndof) + 1
+                        if (cidx(j2,n2) < 0.0d0) cycle
+                        c = int(cidx(j2,n2) + 0.5d0) + 1
+                        su(r,c) = su(r,c) - wv*beEs(m1,m2,b)
+                    enddo
+                enddo
+            enddo
+            call VecRestoreArray(xloc, parr, perr)
+            CHKERRA(perr)
+            call VecGhostRestoreLocalForm(xvec, xloc, perr)
+            CHKERRA(perr)
+        enddo
+        call MPI_Allreduce(su, suG, s2tNst*s2tNcol, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, IERR)
+        ! the rows ddS2tBuild fills on this rank: local station nodes with free dofs
+        do r = 1, s2tNst
+            if (gstL(r) >= 0) s2tSu(r,1:s2tNcol) = suG(r,1:s2tNcol)
+        enddo
+        deallocate(su, suG, gstL, gst)
+        call MatDestroy(Bst, perr)
+        CHKERRA(perr)
+        call MatDestroy(Xst, perr)
+        CHKERRA(perr)
+    endif
+    deallocate(gfree, cidx)
+    ! step 1 takes its velocity from uloc - uprev, which must start from zero
+    uloc = 0.0d0
+    call ddS2tRedistribute(s2tNcol, s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tS, s2tC, s2tY, s2tYall)
+    s2tBuildSec = s2tBuildSec + (MPI_Wtime() - t0)
+    if (me == 0) write(*,'(A,ES13.5,A,ES13.5,A,A)') 'EQ_S2T_SCHUR sym_s=', tSym, ' num_s=', tNum, &
+        ' triangle=', merge('lower', 'upper', lowerValid)
+    if (me == 0) write(*,'(A,ES13.5,2I8)') 'EQ_S2T built sec ncol nbat ', s2tBuildSec, s2tNcol, 1
+    flush(6)
+contains
+    PetscInt function k2Free(g)
+        ! K2 index of the free dof with Amat global index g: rank 0's free rows keep
+        ! their index, the other ranks' move up by the s2tNcol pair rows.
+        PetscInt, intent(in) :: g
+        k2Free = g
+        if (g >= n0) k2Free = g + s2tNcol
+    end function k2Free
+
+    subroutine schurAbort(msg)
+        character (len = *), intent(in) :: msg
+        write(*,'(A,I0,A,A)') 'EQ_S2T_SCHUR: rank ', me, ': ', msg
+        flush(6)
+        call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
+    end subroutine schurAbort
+end subroutine ddS2tSchurFill
 
 subroutine ddS2tApply(fvec, nOwnF, nLocF, locFlt, s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, &
     s2tS, s2tC, s2tGall, s2tOwn, s2tY, s2tYall, s2tPair, s2tSu, s2tCu, s2tU)
@@ -1761,14 +2151,16 @@ end module ddRK45
 ! Factor contract: the after-factor binding returns the factor handle as an out argument
 ! (Fmm, intent(inout)); the driver owns no factor component. Decided under the 2026-12-02
 ! delegation, option A (out argument) over option B (a driver-owned component with a
-! getter); B is taken when a second driver needs it.
+! getter); B is taken when a second driver needs it. The Schur driver (ddDriverSchur)
+! keeps A: its Schur factor is created, read and destroyed inside buildS2t, and the
+! time loop solves through the ordinary factor in both drivers.
 #include <petsc/finclude/petscksp.h>
 module ddDriver
 use petscksp
 use mpi
 implicit none
 private
-public :: ddDriverBase, ddDriverDefault
+public :: ddDriverBase, ddDriverDefault, ddDriverSchur
 
 type, abstract :: ddDriverBase
 contains
@@ -1783,6 +2175,7 @@ contains
     procedure(solve_i), deferred :: solve
     procedure(traction_i), deferred :: traction
     procedure(recordSolve_i), deferred :: recordSolve
+    procedure(buildS2t_i), deferred :: buildS2t
 end type ddDriverBase
 
 type, extends(ddDriverBase) :: ddDriverDefault
@@ -1798,7 +2191,16 @@ contains
     procedure :: solve => defaultSolve
     procedure :: traction => defaultTraction
     procedure :: recordSolve => defaultRecordSolve
+    procedure :: buildS2t => defaultBuildS2t
 end type ddDriverDefault
+
+! -eq_s2t_schur, solver 4: the default driver with the slip-to-traction operator built
+! from one MUMPS Schur-complement factorization (ddS2tSchurFill) instead of one solve
+! per fault-pair dof; only buildS2t is overridden.
+type, extends(ddDriverDefault) :: ddDriverSchur
+contains
+    procedure :: buildS2t => schurBuildS2t
+end type ddDriverSchur
 
 abstract interface
     subroutine options_i(self)
@@ -1891,6 +2293,33 @@ abstract interface
         PetscInt, intent(in) :: kspIts
         PetscInt, intent(inout) :: totalKSPIts, nKSPSolves, minKSPIts, maxKSPIts
     end subroutine recordSolve_i
+
+    subroutine buildS2t_i(self, pc, fvec, bvec, xvec, Fmm, Amat, l2g, pnOwn, pneq, pnLoc, allLoc, nOwnEq, nOwnF, nLocF, locFlt, &
+        nBE, beEl, beIdx, beEs, rloc, uloc, lbase, nLocDof, stnNode, &
+        s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, s2tS, s2tC, s2tGall, s2tOwn, s2tY, s2tYall, s2tPair, &
+        s2tSu, s2tCu, s2tU, s2tUprev, s2tBuildSec)
+        ! The solver-4 slip-to-traction operator, after afterFactor (Fmm is its factor).
+        use petscksp
+        use globalvar, only: dp
+        import :: ddDriverBase
+        class(ddDriverBase), intent(inout) :: self
+        PC :: pc
+        Vec :: fvec, bvec, xvec
+        Mat :: Fmm, Amat
+        ISLocalToGlobalMapping :: l2g
+        PetscInt, intent(in) :: pnOwn, pneq, pnLoc
+        PetscInt, intent(in) :: allLoc(:)
+        integer (kind = 4), intent(in) :: nOwnEq, nOwnF, nLocF, locFlt(:,:), nBE, beEl(:), beIdx(:,:), nLocDof, lbase(:)
+        real (kind = dp), intent(in) :: beEs(:,:,:)
+        real (kind = dp), intent(inout) :: rloc(:), uloc(:)
+        integer (kind = 4), allocatable, intent(in) :: stnNode(:)
+        integer (kind = 4), allocatable, intent(inout) :: s2tCnt(:), s2tDsp(:), s2tCntB(:), s2tDspB(:)
+        integer (kind = 4), intent(inout) :: s2tNrB, s2tNcol, s2tNst
+        real (kind = dp), allocatable, intent(inout) :: s2tS(:,:), s2tC(:), s2tGall(:), s2tOwn(:), s2tY(:), s2tYall(:)
+        logical, allocatable, intent(inout) :: s2tPair(:)
+        real (kind = dp), allocatable, intent(inout) :: s2tSu(:,:), s2tCu(:), s2tU(:), s2tUprev(:)
+        real (kind = dp), intent(inout) :: s2tBuildSec
+    end subroutine buildS2t_i
 end interface
 
 contains
@@ -2061,6 +2490,67 @@ subroutine defaultRecordSolve(self, kspIts, totalKSPIts, nKSPSolves, minKSPIts, 
     maxKSPIts = max(maxKSPIts, kspIts)
 end subroutine defaultRecordSolve
 
+subroutine defaultBuildS2t(self, pc, fvec, bvec, xvec, Fmm, Amat, l2g, pnOwn, pneq, pnLoc, allLoc, nOwnEq, nOwnF, nLocF, locFlt, &
+        nBE, beEl, beIdx, beEs, rloc, uloc, lbase, nLocDof, stnNode, &
+        s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, s2tS, s2tC, s2tGall, s2tOwn, s2tY, s2tYall, s2tPair, &
+        s2tSu, s2tCu, s2tU, s2tUprev, s2tBuildSec)
+    use globalvar, only: dp
+    use ddS2tOperator, only: ddS2tBuild
+    class(ddDriverDefault), intent(inout) :: self
+    PC :: pc
+    Vec :: fvec, bvec, xvec
+    Mat :: Fmm, Amat
+    ISLocalToGlobalMapping :: l2g
+    PetscInt, intent(in) :: pnOwn, pneq, pnLoc
+    PetscInt, intent(in) :: allLoc(:)
+    integer (kind = 4), intent(in) :: nOwnEq, nOwnF, nLocF, locFlt(:,:), nBE, beEl(:), beIdx(:,:), nLocDof, lbase(:)
+    real (kind = dp), intent(in) :: beEs(:,:,:)
+    real (kind = dp), intent(inout) :: rloc(:), uloc(:)
+    integer (kind = 4), allocatable, intent(in) :: stnNode(:)
+    integer (kind = 4), allocatable, intent(inout) :: s2tCnt(:), s2tDsp(:), s2tCntB(:), s2tDspB(:)
+    integer (kind = 4), intent(inout) :: s2tNrB, s2tNcol, s2tNst
+    real (kind = dp), allocatable, intent(inout) :: s2tS(:,:), s2tC(:), s2tGall(:), s2tOwn(:), s2tY(:), s2tYall(:)
+    logical, allocatable, intent(inout) :: s2tPair(:)
+    real (kind = dp), allocatable, intent(inout) :: s2tSu(:,:), s2tCu(:), s2tU(:), s2tUprev(:)
+    real (kind = dp), intent(inout) :: s2tBuildSec
+    call ddS2tBuild(pc, fvec, bvec, xvec, Fmm, pnOwn, pneq, pnLoc, allLoc, nOwnF, nLocF, locFlt, nBE, beEl, beIdx, beEs, &
+        rloc, uloc, lbase, nLocDof, stnNode, &
+        s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, s2tS, s2tC, s2tGall, s2tOwn, s2tY, s2tYall, s2tPair, &
+        s2tSu, s2tCu, s2tU, s2tUprev, s2tBuildSec, .false.)
+end subroutine defaultBuildS2t
+
+subroutine schurBuildS2t(self, pc, fvec, bvec, xvec, Fmm, Amat, l2g, pnOwn, pneq, pnLoc, allLoc, nOwnEq, nOwnF, nLocF, locFlt, &
+        nBE, beEl, beIdx, beEs, rloc, uloc, lbase, nLocDof, stnNode, &
+        s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, s2tS, s2tC, s2tGall, s2tOwn, s2tY, s2tYall, s2tPair, &
+        s2tSu, s2tCu, s2tU, s2tUprev, s2tBuildSec)
+    use globalvar, only: dp
+    use ddS2tOperator, only: ddS2tBuild, ddS2tSchurFill
+    class(ddDriverSchur), intent(inout) :: self
+    PC :: pc
+    Vec :: fvec, bvec, xvec
+    Mat :: Fmm, Amat
+    ISLocalToGlobalMapping :: l2g
+    PetscInt, intent(in) :: pnOwn, pneq, pnLoc
+    PetscInt, intent(in) :: allLoc(:)
+    integer (kind = 4), intent(in) :: nOwnEq, nOwnF, nLocF, locFlt(:,:), nBE, beEl(:), beIdx(:,:), nLocDof, lbase(:)
+    real (kind = dp), intent(in) :: beEs(:,:,:)
+    real (kind = dp), intent(inout) :: rloc(:), uloc(:)
+    integer (kind = 4), allocatable, intent(in) :: stnNode(:)
+    integer (kind = 4), allocatable, intent(inout) :: s2tCnt(:), s2tDsp(:), s2tCntB(:), s2tDspB(:)
+    integer (kind = 4), intent(inout) :: s2tNrB, s2tNcol, s2tNst
+    real (kind = dp), allocatable, intent(inout) :: s2tS(:,:), s2tC(:), s2tGall(:), s2tOwn(:), s2tY(:), s2tYall(:)
+    logical, allocatable, intent(inout) :: s2tPair(:)
+    real (kind = dp), allocatable, intent(inout) :: s2tSu(:,:), s2tCu(:), s2tU(:), s2tUprev(:)
+    real (kind = dp), intent(inout) :: s2tBuildSec
+    call ddS2tBuild(pc, fvec, bvec, xvec, Fmm, pnOwn, pneq, pnLoc, allLoc, nOwnF, nLocF, locFlt, nBE, beEl, beIdx, beEs, &
+        rloc, uloc, lbase, nLocDof, stnNode, &
+        s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, s2tS, s2tC, s2tGall, s2tOwn, s2tY, s2tYall, s2tPair, &
+        s2tSu, s2tCu, s2tU, s2tUprev, s2tBuildSec, .true.)
+    call ddS2tSchurFill(Amat, Fmm, l2g, fvec, xvec, pnOwn, pneq, pnLoc, allLoc, nOwnEq, nOwnF, nLocF, locFlt, &
+        nBE, beEl, beIdx, beEs, uloc, lbase, stnNode, s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, &
+        s2tS, s2tC, s2tY, s2tYall, s2tSu, s2tBuildSec)
+end subroutine schurBuildS2t
+
 end module ddDriver
 
 
@@ -2162,6 +2652,7 @@ subroutine solveTimeLoopPETScDD
     PetscInt                   :: kspIts, totalKSPIts, nKSPSolves, minKSPIts, maxKSPIts
     PetscInt                   :: itsAtLastProgress, solvesAtLastProgress
     PetscBool                  :: s2tPlantSet
+    PetscBool                  :: s2tSchurOn, s2tSchurSet
     PetscInt                   :: s2tPlantRow
     integer (kind = 4)         :: s2tPlantLoc
     PetscBool                  :: s2tNanSet
@@ -2569,8 +3060,19 @@ subroutine solveTimeLoopPETScDD
     if (bp == 5 .or. bp == 7) call ddProfSetup(profN, profI, profP)
     deallocate(nodeAt)
 
-    ! The default driver is allocated here; a later driver is allocated here instead.
-    allocate(ddDriverDefault :: drv)
+    ! The default driver is allocated here. -eq_s2t_schur (PETSc option, read only when
+    ! par.solver = 4; off when absent) allocates the Schur driver instead (ddDriverSchur).
+    s2tSchurOn = .false.
+    s2tSchurSet = .false.
+    if (sol_op == 4) then
+        call PetscOptionsGetBool(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-eq_s2t_schur', s2tSchurOn, s2tSchurSet, perr)
+        CHKERRA(perr)
+    endif
+    if (s2tSchurSet .and. s2tSchurOn) then
+        allocate(ddDriverSchur :: drv)
+    else
+        allocate(ddDriverDefault :: drv)
+    endif
     call drv%options
     call drv%setupMatrix(Amat, l2g, pnOwn, pneq, nOwnEq)
 
@@ -2647,8 +3149,8 @@ subroutine solveTimeLoopPETScDD
     useS2t = (sol_op == 4)
     if (useS2t) then
         call drv%afterFactor(pc, Fmm)
-        call ddS2tBuild(pc, fvec, bvec, xvec, Fmm, pnOwn, pneq, pnLoc, allLoc, nOwnF, nLocF, locFlt, nBE, beEl, beIdx, beEs, &
-            rloc, uloc, lbase, nLocDof, stnNode, &
+        call drv%buildS2t(pc, fvec, bvec, xvec, Fmm, Amat, l2g, pnOwn, pneq, pnLoc, allLoc, nOwnEq, nOwnF, nLocF, locFlt, &
+            nBE, beEl, beIdx, beEs, rloc, uloc, lbase, nLocDof, stnNode, &
             s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, s2tS, s2tC, s2tGall, s2tOwn, s2tY, s2tYall, s2tPair, &
             s2tSu, s2tCu, s2tU, s2tUprev, s2tBuildSec)
         ! Test hook (tests/e2e/test_benchmarks.py): -eq_s2t_plant_row <global row>

@@ -950,6 +950,52 @@ def test_distributed_loop_matches_petsc_loop_z_and_corner_blocks(case):
     assert not bad, "solver 3 differs from solver 2:\n" + "\n".join(bad)
 
 
+# Board 22g: the one iterative chain solver 2's whitelist admits
+# (src/solveTimeLoopPETSc.f90, isCG .and. isGAMG .and. kspRtol <= 1e-12).
+S2_GAMG_OPTIONS = "-ksp_type cg -pc_type gamg -ksp_rtol 1e-12"  # test_solver2_cg_gamg_matches_solver2_direct_cholesky
+# Measured 2026-12-17 at 1 rank, load 48: CG+GAMG 6.1 s/step, direct 1.2 s/step
+# plus 12 s factorization; 11 steps took 106 s for the pair. Fewer steps do not
+# work: at 8 solver 2 writes no p1output/p2output, which DD_EXPECTED_KINDS requires.
+S2_GAMG_NSTEP = 11
+
+
+def _summary_value(workdir, label):
+    log = open(os.path.join(workdir, "log", "cycle0.log")).read()
+    m = re.search(re.escape(label) + r"\s*=\s*([-+0-9.EeDd]+)", log)
+    assert m, f"{workdir}: no '{label}' line in log/cycle0.log"
+    return float(m.group(1).replace("D", "E").replace("d", "e"))
+
+
+@pytest.mark.e2e_fast
+def test_solver2_cg_gamg_matches_solver2_direct_cholesky(monkeypatch):
+    """par.solver = 2 with PETSC_OPTIONS '-ksp_type cg -pc_type gamg -ksp_rtol
+    1e-12' against par.solver = 2 with its default MUMPS Cholesky, both at 1
+    rank on test.bp5.qdc.2000 for S2_GAMG_NSTEP steps. Same comparator and
+    tolerances as the solver 3 test (_dd_differences, DD_RTOL); in its failure
+    lines "solver 3" is the CG+GAMG run. The CG+GAMG run must report its rtol
+    and more than one KSP iteration per solve, so a run that ignored the
+    options (a direct solve against a direct solve) fails instead of passing.
+
+    Not in e2e_ci: CI builds -m ubuntu, which has no PETSc.
+    """
+    if not _binary_has_petsc():
+        pytest.skip("this binary was built without PETSc (par.solver = 2 unavailable)")
+    compset = "test.bp5.qdc.2000"
+    params = f"par.solver = 2\npar.nstep = {S2_GAMG_NSTEP}\npar.HPC_ncpu = 1\n"
+    cyc = {}
+    monkeypatch.delenv("PETSC_OPTIONS", raising=False)
+    cyc["s2"], _ = _dd_run_one("s2", (compset, "gamg.direct"), params)
+    monkeypatch.setenv("PETSC_OPTIONS", S2_GAMG_OPTIONS)
+    cyc["gamg"], _ = _dd_run_one("s2", (compset, "gamg.cg"), params)
+    gamg_dir = os.path.dirname(os.path.dirname(cyc["gamg"]))
+    rtol = _summary_value(gamg_dir, "KSP rtol")
+    its = _summary_value(gamg_dir, "Avg KSP iterations/solve")
+    assert rtol == 1e-12 and its > 1.0, \
+        f"CG+GAMG run reports KSP rtol {rtol:g}, {its:g} iterations/solve: the options did not take effect"
+    bad = _dd_differences(cyc["s2"], cyc["gamg"], DD_EXPECTED_KINDS[compset])
+    assert not bad, "solver 2 CG+GAMG differs from solver 2 direct Cholesky:\n" + "\n".join(bad)
+
+
 DD_KILL_GRACE = 30   # s a SIGKILLed process group has to close its stdout
 
 

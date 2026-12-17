@@ -113,9 +113,14 @@ def test_globaldat_indices_are_within_the_allocated_array():
     n = int(m.group(1))
 
     used = set()
-    for path in ("src/solveTimeLoopMUMPS.f90", "src/library_output.f90"):
+    for path in ("src/solveTimeLoopMUMPS.f90", "src/library_output.f90", "src/onFaultHelpers.f90"):
         src = strip_fortran_comments(read(path))
-        used.update(int(x) for x in re.findall(r"\bglobaldat\((\d+)\s*,", src))
+        found = {int(x) for x in re.findall(r"\bglobaldat\((\d+)\s*,", src)}
+        # recordStepGlobaldat writes the per-step columns for all three loops
+        # (board 22a); a scan that finds none there checks nothing.
+        if path == "src/onFaultHelpers.f90":
+            assert found, f"{path}: no literal globaldat(<n>, ...) index found; the step writes moved"
+        used.update(found)
 
     over = sorted(i for i in used if i > n)
     assert not over, \

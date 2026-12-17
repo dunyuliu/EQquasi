@@ -60,6 +60,38 @@ def test_solver2_binds_the_driver_ksp_chain_before_kspsetup():
     """Solver 2 holds no KSP chain of its own: it calls the driver's setupKSP, which the test above orders."""
     code = strip_fortran_comments(read("src/solveTimeLoopPETSc.f90"))
     assert not re.search(r"call\s+PCFactorSetMatSolverType|call\s+KSPCreate|'-mat_mumps_icntl_14'", code, re.I)
-    bound = _pos(code, r"call\s+drv%setupKSP\s*\(\s*Amat\s*,\s*ksp\s*,\s*pc\s*\)")
+    # The chain bound is ddDriverDefault's (board 22f): another driver type
+    # allocated into drv would carry another KSP chain past the check above.
+    kinds = re.findall(r"allocate\s*\(\s*(\w+)\s*::\s*drv\s*\)", code, re.I)
+    assert kinds == ["ddDriverDefault"], f"drv allocated as {kinds}, expected exactly ['ddDriverDefault']"
+    alloc = _pos(code, r"allocate\s*\(\s*ddDriverDefault\s*::\s*drv\s*\)")
+    bound = _pos(code, r"call\s+drv%setupKSP\s*\(\s*Amat\s*,\s*ksp\s*,\s*pc\s*\)", alloc)
     setup_at = _pos(code, r"call\s+KSPSetUp\s*\(\s*ksp", bound)
-    assert bound < setup_at
+    assert alloc < bound < setup_at
+
+
+def _enclosing_body(code, at):
+    """Text of the subroutine that holds offset `at`, from its header to `at`."""
+    heads = [m for m in re.finditer(r"^[ \t]*(?:recursive\s+)?subroutine\s+(\w+)", code, re.I | re.M)
+             if m.start() < at]
+    assert heads, f"no subroutine header before offset {at}"
+    head = heads[-1]
+    body = code[head.start():at]
+    assert not re.search(r"\bend\s+subroutine\b", body, re.I), (
+        f"offset {at} is not inside subroutine {head.group(1)} (it ended before); nesting not handled")
+    return head.group(1), body
+
+
+def test_distributed_loop_binds_the_driver_ksp_chain_before_its_kspsetup():
+    """Board 22h: every KSPSetUp in the distributed loop file is preceded, inside
+    its own subroutine, by `call drv%setupKSP(Amat, ksp, pc)`. Scoped to the
+    enclosing subroutine, so a setupKSP call elsewhere in the file cannot pass it."""
+    code = strip_fortran_comments(read("src/solveTimeLoopPETScDD.f90"))
+    setups = [m.start() for m in re.finditer(r"call\s+KSPSetUp\s*\(\s*ksp", code, re.I)]
+    assert setups, "no call KSPSetUp(ksp, ...) in src/solveTimeLoopPETScDD.f90"
+    missing = []
+    for at in setups:
+        name, body = _enclosing_body(code, at)
+        if not re.search(r"call\s+drv%setupKSP\s*\(\s*Amat\s*,\s*ksp\s*,\s*pc\s*\)", body, re.I):
+            missing.append(name)
+    assert not missing, f"KSPSetUp without a preceding call drv%setupKSP(Amat, ksp, pc) in: {missing}"

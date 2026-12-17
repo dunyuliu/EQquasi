@@ -1358,7 +1358,10 @@ def test_slip_to_traction_refused_on_a_build_without_petsc():
     if _binary_has_petsc():
         build = os.path.join(WORK_ROOT, "e2e.nopetsc_build")
         shutil.rmtree(build, ignore_errors=True)
-        shutil.copytree(ROOT / "src", build)
+        # Board 22ab: copy sources only. Objects left in src/ by an earlier
+        # PETSc build were reused by make here (link error, or exit 139).
+        shutil.copytree(ROOT / "src", build,
+                        ignore=shutil.ignore_patterns("*.o", "*.mod", "eqquasi", "eqquasi-*"))
         e = C.env()
         e["MACHINE"] = "conda-linux"
         e["EQQUASIROOT"] = str(ROOT)

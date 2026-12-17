@@ -6,7 +6,7 @@
 # OpenMP thread unless the element count makes that impractical.
 
 set -u
-R=/home/utig5/dliu/eqquasi
+R="$(cd "$(dirname "$0")/.." && pwd)"
 EX=$R/bin/eqquasi
 export EQQUASIROOT=$R
 export PATH=$R/bin:$R/scripts:$PATH

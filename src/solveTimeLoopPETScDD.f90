@@ -955,54 +955,85 @@ subroutine ddS2tBuild(pc, fvec, bvec, xvec, Fmm, pnOwn, pneq, pnLoc, allLoc, nOw
     flush(6)
 end subroutine ddS2tBuild
 
-subroutine ddS2tSchurGuard(nOwnF, nst, ncolG)
-    ! Sized guard of the Schur driver (board 22j), called by schurBuildS2t before
-    ! ddS2tBuild allocates s2tS and so before the factorization. ncolG = 6 x the global
-    ! fault-pair count; ddS2tSchurFill checks it equals the s2tNcol ddS2tBuild sets.
-    ! Rank-0 bytes at peak, 8 bytes a value, every ncol-wide dense block rank 0 holds
-    ! at once; nr0 = max(1, 6*nOwnF(rank 0)) (s2tS rows), nrB0 = max(1, ncol/nprocs)
-    ! (rank 0's block after ddS2tRedistribute), nst = max(1, station rows) (s2tSu):
-    !   phase 1 ddS2tBuild (farOnly):           s2tS (nr0 x ncol) + s2tSu (nst x ncol)
-    !   phase 2 factorization and column copy:  s2tS + s2tSu + sbuf (ncol x 64)
-    !           + 2 x ncol^2 (MUMPS's Schur front in its workspace, and PETSc's F->schur
-    !           dense buffer MUMPS copies into; MatFactorGetSchurComplement adds no copy)
-    !   phase 3 station rows (Fs destroyed):    s2tS + s2tSu + su + suG (nst x ncol each)
-    !   phase 4 ddS2tRedistribute:              s2tS + Sn (nrB0 x ncol) + s2tSu
-    !           + sb, rb ((nr0 + nrB0) x 64)
-    ! est = max over the four phases. The sparse K2 triplets and the MUMPS factor of
-    ! the free block are not counted. Limit: -eq_s2t_schur_max_gb if given, else
-    ! 0.5 x MemAvailable of /proc/meminfo on rank 0; neither readable: abort.
+subroutine ddS2tSchurGuard(nOwnF, nst, pnOwn, pneq, Fs, ncolG)
+    ! Sized guard of the Schur driver (board 22j), per node. schurBuildS2t calls it after
+    ! ddS2tSchurAnalyse (K2 assembled, MUMPS analysis of the Schur factorization Fs done)
+    ! and before ddS2tBuild allocates s2tS, the numeric factorization and every dense
+    ! block below. K2 and the MUMPS analysis structures are sparse and already resident,
+    ! so MemAvailable already excludes them; the ordinary factor Fmm is numerically
+    ! factored at KSPSetUp, before buildS2t, and is not counted either.
+    ! ncolG = 6 x the global fault-pair count; ddS2tSchurFill checks it equals the
+    ! s2tNcol ddS2tBuild sets.
+    ! Per rank, 8 bytes a value, the dense blocks the rank holds at once; nc = ncol,
+    ! r = max(1, 6*nOwnF) (s2tS rows), rB = this rank's block after ddS2tRedistribute
+    ! (as computed there), s = max(1, nst) (s2tSu rows), z = 1 on rank 0, else 0:
+    !   phase 1 ddS2tBuild (farOnly):           (r + s) nc               s2tS, s2tSu
+    !   phase 2 factorization and column copy:  (r + s + 64) nc + z 2 nc^2
+    !           (sbuf ncol x 64; MUMPS's Schur front in its workspace and PETSc's
+    !           F->schur dense buffer MUMPS copies into, on rank 0)
+    !   phase 3 station rows (Fs destroyed):    (r + 3 s) nc + 2 pnOwn s + z 2 pneq s
+    !           (su, suG; Bst, Xst dense pnOwn x nst on every rank; MUMPS's
+    !           centralized dense right-hand side and solution on rank 0)
+    !   phase 4 ddS2tRedistribute:              (r + rB + s) nc + (r + rB) 64
+    !           (Sn, sb, rb)
+    ! projected = 8 x max(phases)/1e9 + INFO(15) of Fs / 1e3 (MUMPS's estimate, in MB
+    ! of 1e6 bytes, of its in-core factorization data on this process), summed over
+    ! the ranks of each node (MPI_COMM_TYPE_SHARED). Limit, per node:
+    ! -eq_s2t_schur_max_gb if given, else 0.5 x MemAvailable of /proc/meminfo read by
+    ! the node's leader; neither: that node refuses. Any node over its limit stops the
+    ! run on every rank; there is no fallback to the default build.
+    ! Provenance (bp5, v1.28.1, step 0, runs/20261217_s2t_schur_guard2/step0/decision.txt):
+    ! RSS growth after the guard summed over ranks 5.18 GB (1 rank) and 7.27 GB
+    ! (4 ranks) against dense estimate + MUMPS INFOG(17) of the Schur factorization
+    ! 8.05 and 12.15 GB; the old rank-0 dense estimate alone missed the factor and the
+    ! other ranks.
     use globalvar, only: dp, me, nprocs, IERR
     use petscksp
     use mpi
     implicit none
     integer (kind = 4), intent(in) :: nOwnF, nst
+    PetscInt, intent(in) :: pnOwn, pneq
+    Mat :: Fs
     integer (kind = 4), intent(out) :: ncolG
     PetscReal :: limGB
     PetscBool :: limSet
     PetscErrorCode :: perr
-    integer (kind = 4) :: nf, ios, u, dec
-    real (kind = dp) :: nc, r0, rB, s, ph(4), estGB, availKB
+    PetscInt :: p15, pinfo
+    integer (kind = 4) :: nf, ios, u, dec, decMax, nodeComm, nodeRank, nodeSize, k, nNode, kw
+    real (kind = dp) :: nc, r, rB, s, z, ph(4), denseGB, projGB, nodeGB, availKB, wv(4), ratio, worst
+    real (kind = dp), allocatable :: allv(:,:)
     character (len = 256) :: line
     character (len = 8) :: src
     call MPI_Allreduce(nOwnF, nf, 1, MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, IERR)
     ncolG = 6*nf
     call PetscOptionsGetReal(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-eq_s2t_schur_max_gb', limGB, limSet, perr)
     CHKERRA(perr)
-    dec = 0
-    if (me == 0) then
-        nc = dble(ncolG)
-        r0 = dble(max(1, 6*nOwnF))
-        rB = dble(max(1, ncolG/nprocs))
-        s = dble(max(1, nst))
-        ph(1) = (r0 + s)*nc
-        ph(2) = (r0 + s + 64.0d0)*nc + 2.0d0*nc*nc
-        ph(3) = (r0 + 3.0d0*s)*nc
-        ph(4) = (r0 + rB + s)*nc + (r0 + rB)*64.0d0
-        estGB = 8.0d0*maxval(ph)/1.0d9
-        src = 'option'
+    nc = dble(ncolG)
+    r = dble(max(1, 6*nOwnF))
+    rB = dble((int(ncolG,8)*(me+1))/nprocs - (int(ncolG,8)*me)/nprocs)
+    s = dble(max(1, nst))
+    z = 0.0d0
+    if (me == 0) z = 1.0d0
+    ph(1) = (r + s)*nc
+    ph(2) = (r + s + 64.0d0)*nc + z*2.0d0*nc*nc
+    ph(3) = (r + 3.0d0*s)*nc + 2.0d0*dble(pnOwn)*s + z*2.0d0*dble(pneq)*s
+    ph(4) = (r + rB + s)*nc + (r + rB)*64.0d0
+    denseGB = 8.0d0*maxval(ph)/1.0d9
+    p15 = 15
+    call MatMumpsGetInfo(Fs, p15, pinfo, perr)
+    CHKERRA(perr)
+    projGB = denseGB + dble(pinfo)/1.0d3
+    call MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, nodeComm, IERR)
+    call MPI_Comm_rank(nodeComm, nodeRank, IERR)
+    call MPI_Comm_size(nodeComm, nodeSize, IERR)
+    nodeGB = 0.0d0
+    call MPI_Reduce(projGB, nodeGB, 1, MPI_DOUBLE_PRECISION, MPI_SUM, 0, nodeComm, IERR)
+    src = 'option'
+    if (.not. limSet) src = 'meminfo'
+    wv = 0.0d0
+    if (nodeRank == 0) then
+        dec = 0
         if (.not. limSet) then
-            src = 'meminfo'
             availKB = -1.0d0
             open(newunit = u, file = '/proc/meminfo', status = 'old', action = 'read', iostat = ios)
             if (ios == 0) then
@@ -1020,108 +1051,114 @@ subroutine ddS2tSchurGuard(nOwnF, nst, ncolG)
             if (availKB <= 0.0d0) then
                 write(*,*) 'EQ_S2T_SCHUR_GUARD: -eq_s2t_schur cannot read MemAvailable from /proc/meminfo ', &
                     'for its memory limit; give the limit with -eq_s2t_schur_max_gb <GB>. Refusing.'
+                flush(6)
                 dec = 2
             endif
             limGB = 0.5d0*availKB*1024.0d0/1.0d9
         endif
-        if (dec == 0) then
-            write(*,'(A,I0,A,ES11.4,A,ES11.4,A,A)') 'EQ_S2T_SCHUR_GUARD ncol=', ncolG, ' est_GB=', estGB, &
-                ' limit_GB=', limGB, ' source=', trim(src)
-            if (estGB > limGB) then
-                write(*,'(A,ES11.4,A,ES11.4,A)') 'EQ_S2T_SCHUR_GUARD: -eq_s2t_schur needs an estimated ', estGB, &
-                    ' GB on rank 0, above the limit of ', limGB, &
-                    ' GB; raise the limit with -eq_s2t_schur_max_gb <GB> or remove -eq_s2t_schur. Refusing.'
-                dec = 1
+        if (dec == 0 .and. nodeGB > limGB) dec = 1
+        wv = (/ nodeGB, dble(limGB), dble(nodeSize), dble(dec) /)
+    endif
+    if (me == 0) then
+        allocate(allv(4, 0:nprocs-1))
+    else
+        allocate(allv(4, 1))
+    endif
+    call MPI_Gather(wv, 4, MPI_DOUBLE_PRECISION, allv, 4, MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, IERR)
+    decMax = 0
+    if (me == 0) then
+        ! world rank 0 is its node's leader (key 0 keeps the world order)
+        nNode = 0
+        kw = 0
+        worst = -huge(1.0d0)
+        do k = 0, nprocs-1
+            if (allv(3,k) < 0.5d0) cycle
+            nNode = nNode + 1
+            if (allv(2,k) > 0.0d0) then
+                ratio = allv(1,k)/allv(2,k)
+            else
+                ratio = huge(1.0d0)
             endif
-        endif
+            if (ratio > worst) then
+                worst = ratio
+                kw = k
+            endif
+            decMax = max(decMax, int(allv(4,k) + 0.5d0))
+        enddo
+        write(*,'(A,I0,A,I0,A,ES11.4,A,ES11.4,A,A,A,ES11.4,A,ES11.4,A,I0)') 'EQ_S2T_SCHUR_GUARD ncol=', ncolG, &
+            ' nodes=', nNode, ' projected_GB=', allv(1,0), ' limit_GB=', allv(2,0), ' source=', trim(src), &
+            ' worst_projected_GB=', allv(1,kw), ' worst_limit_GB=', allv(2,kw), ' worst_ranks=', int(allv(3,kw) + 0.5d0)
+        do k = 0, nprocs-1
+            if (allv(3,k) < 0.5d0 .or. int(allv(4,k) + 0.5d0) /= 1) cycle
+            write(*,'(A,ES11.4,A,I0,A,ES11.4,A)') 'EQ_S2T_SCHUR_GUARD: -eq_s2t_schur needs an estimated ', allv(1,k), &
+                ' GB on a node of ', int(allv(3,k) + 0.5d0), ' ranks, above the limit of ', allv(2,k), &
+                ' GB; raise the limit with -eq_s2t_schur_max_gb <GB> (per node) or remove -eq_s2t_schur. Refusing.'
+        enddo
         flush(6)
     endif
-    call MPI_Bcast(dec, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, IERR)
-    if (dec /= 0) call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
+    deallocate(allv)
+    call MPI_Comm_free(nodeComm, IERR)
+    call MPI_Bcast(decMax, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, IERR)
+    if (decMax /= 0) call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
 end subroutine ddS2tSchurGuard
 
-subroutine ddS2tSchurFill(Amat, Fmm, l2g, fvec, xvec, pnOwn, pneq, pnLoc, allLoc, nOwnEq, nOwnF, nLocF, locFlt, &
-    nBE, beEl, beIdx, beEs, uloc, lbase, stnNode, s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, &
-    s2tS, s2tC, s2tY, s2tYall, s2tSu, s2tBuildSec, ncolGuard)
-    ! The Schur driver's operator (-eq_s2t_schur, ddDriverSchur), after ddS2tBuild with
-    ! farOnly (the far-field column s2tC, s2tCu is solved there; s2tS, s2tSu are zero).
-    !
-    ! S block: K2 is the stiffness over the free dofs (Amat) plus the s2tNcol fault-pair
-    ! dofs (rows and columns from the cached element stiffness beEs). One MUMPS Cholesky
-    ! factorization of K2 with the fault-pair dofs as the Schur set gives the dense
-    ! Schur complement Sc = K_CC - K_CF K_FF^-1 K_FC. The solve-built column for unit
-    ! pair dof c is u_F = -K_FF^-1 K_FC e_c (ddS2tRhs), traction = -(K_CF u_F + K_CC e_c)
-    ! (ddBoundFtKu), i.e. -Sc e_c, so s2tS = -1 x Sc (a sign flip, exact).
-    ! K2 layout: rank 0 owns its free rows, then the s2tNcol pair rows (global pair
-    ! order of s2tDsp); the other ranks own their free rows, shifted up by s2tNcol. The
-    ! Schur index set lives on rank 0 only: PETSc 3.25.5 aborts on a distributed Schur
-    ! set (src/mat/impls/aij/mpi/mumps/impl/imumps.c:2710-2712) and returns Sc whole on
-    ! rank 0. Rank-0 memory of Sc: s2tNcol^2 x 8 bytes (11346 pair dofs: 1.03 GB), held
-    ! while the columns are sent out in chunks of cb.
-    !
-    ! Which triangle of Sc is valid (PETSc 3.25.5, impl/imumps.c; MUMPS ICNTL(19)):
-    ! - 1 rank: PETSc sets ICNTL(19) = 2 for a Cholesky factor (imumps.c:2717); MUMPS
-    !   returns the lower triangle by columns, copied as is into the column-major
-    !   dense Sc (imumps.c:2555): the LOWER triangle is valid.
-    ! - more than 1 rank: PETSc sets ICNTL(19) = 1, Sc centralized on the host
-    !   (imumps.c:2709); MUMPS returns the lower triangle by rows (imumps.c:3317), which
-    !   read column-major is the upper triangle. PETSc's in-place MatTranspose meant to
-    !   fix that (imumps.c:2557-2559) does nothing here: K2 is flagged MAT_SPD, so the
-    !   factor has sym = 1 (imumps.c:3804) and F->schur is flagged MAT_SPD
-    !   (imumps.c:3274, which sets MAT_SYMMETRIC, matrix.c MatSetOption case MAT_SPD),
-    !   and MatTranspose skips an in-place transpose of a symmetric matrix
-    !   (src/mat/interface/matrix.c:5449, MatTranspose_Private). The UPPER triangle is valid.
-    ! The rule holds only with K2 flagged MAT_SPD, set below.
-    !
-    ! Station rows: s2tSu(s,c) = e_s^T K_FF^-1 (-K_FC e_c) = -(K_FF^-1 e_s)^T K_FC e_c
-    ! (K_FF symmetric: Amat is assembled from one triangle of each element matrix and
-    ! flagged MAT_SPD), so one solve per station dof on the ordinary factor Fmm replaces
-    ! one solve per pair dof; K_FC enters as in ddS2tRhs. Every failure aborts.
-    use globalvar, only: dp, me, nprocs, IERR, ndof, nee, numnp, n4out, id, ien
+subroutine ddS2tSchurAnalyse(Amat, l2g, fvec, pnOwn, pneq, pnLoc, allLoc, nOwnEq, nOwnF, nLocF, locFlt, &
+    nBE, beEl, beIdx, beEs, K2, Fs, isc, finfo, tSym, n0, gfree, cidx, tAna)
+    ! First half of the Schur driver's operator (-eq_s2t_schur), split from
+    ! ddS2tSchurFill so that ddS2tSchurGuard can read MUMPS's own estimate of the Schur
+    ! factorization before its numeric factorization and before any dense block is
+    ! allocated: K2, the Schur index set (rank 0) and the MUMPS analysis
+    ! (MatCholeskyFactorSymbolic). The K2 layout, the Schur set and the triangle rule are
+    ! described in ddS2tSchurFill, which takes K2, Fs, isc, finfo, tSym, gfree and cidx
+    ! from here, and tAna, this routine's wall time, which Fill adds to s2tBuildSec. ddS2tBuild runs later, so the pair displacement dsp and ncol are
+    ! computed here as ddS2tBuild sets s2tDsp and s2tNcol (6*nOwnF rows a rank, prefix
+    ! sum). fvec is workspace for the cidx ghost exchange only. Every failure aborts.
+    use globalvar, only: dp, me, nprocs, IERR, ndof, nee, numnp, ien
     use petscksp
     use mpi
     implicit none
-    Mat :: Amat, Fmm
+    Mat :: Amat, K2, Fs
     ISLocalToGlobalMapping :: l2g
-    Vec :: fvec, xvec
+    Vec :: fvec
     PetscInt, intent(in) :: pnOwn, pneq, pnLoc
     PetscInt, intent(in) :: allLoc(:)
-    integer (kind = 4), intent(in) :: nOwnEq, nOwnF, nLocF, locFlt(:,:), nBE, beEl(:), beIdx(:,:), lbase(:)
+    integer (kind = 4), intent(in) :: nOwnEq, nOwnF, nLocF, locFlt(:,:), nBE, beEl(:), beIdx(:,:)
     real (kind = dp), intent(in) :: beEs(:,:,:)
-    real (kind = dp), intent(inout) :: uloc(:)
-    integer (kind = 4), allocatable, intent(in) :: stnNode(:)
-    integer (kind = 4), allocatable, intent(inout) :: s2tCnt(:), s2tDsp(:), s2tCntB(:), s2tDspB(:)
-    integer (kind = 4), intent(inout) :: s2tNrB
-    integer (kind = 4), intent(in) :: s2tNcol, s2tNst, ncolGuard
-    real (kind = dp), allocatable, intent(inout) :: s2tS(:,:), s2tC(:), s2tY(:), s2tYall(:), s2tSu(:,:)
-    real (kind = dp), intent(inout) :: s2tBuildSec
-    integer (kind = 4), parameter :: cb = 64
-    Mat :: K2, Fs, Ssc, Bst, Xst
     IS :: isc
     MatFactorInfo :: finfo
-    MatFactorSchurStatus :: sst
-    Vec :: vcol, xloc, floc
+    real (kind = dp), intent(out) :: tSym
+    integer (kind = 4), intent(out) :: n0
+    PetscInt, allocatable, intent(inout) :: gfree(:)
+    real (kind = dp), allocatable, intent(inout) :: cidx(:,:)
+    real (kind = dp), intent(out) :: tAna
+    Vec :: floc
     PetscErrorCode :: perr
-    PetscInt :: pnl2, pN2, prow, pnc, pnis, rs, re, pnst, pk, g1, g2, pone, p1, pinfo
+    PetscInt :: pnl2, pN2, prow, pnc, pnis, rs, re, g1, g2, p1, pinfo
     PetscCount :: pncoo
     PetscInt, pointer :: pcols(:)
-    PetscScalar, pointer :: pvals(:), sa(:,:), parr(:)
-    PetscInt, allocatable :: ci(:), cj(:), gfree(:), cis(:)
+    PetscScalar, pointer :: pvals(:), parr(:)
+    PetscInt, allocatable :: ci(:), cj(:), cis(:)
     PetscScalar, allocatable :: cv(:)
-    PetscScalar :: vv(1)
-    PetscInt :: ri(1), cc(1)
-    real (kind = dp), allocatable :: cidx(:,:), sbuf(:,:), su(:,:), suG(:,:)
-    integer (kind = 8), allocatable :: gstL(:), gst(:)
-    integer (kind = 4) :: n0, b, m1, m2, n1, n2, j1, j2, ipass, c0, nc, kk, jg, ig, il, ie, ii, ll, jj, nn, nr, r, c
+    integer (kind = 4), allocatable :: cnt(:), dsp(:)
+    integer (kind = 4) :: b, m1, m2, n1, n2, j1, j2, ipass, ie, ii, nr, r, ncol
     integer (kind = 8) :: ncoo
-    logical :: c1, c2, lowerValid, validNZ
-    integer (kind = 4) :: nOpp
-    real (kind = dp) :: t0, tSym, tNum, wv
-    t0 = MPI_Wtime()
-    if (s2tNcol /= ncolGuard) call schurAbort('the guard sized ncol differently from ddS2tBuild')
-    if (me == 0) write(*,'(A,I0,A,F0.3)') 'EQ_S2T_SCHUR ncol=', s2tNcol, ' rank0_dense_GB=', &
-        8.0d0*dble(s2tNcol)*dble(s2tNcol)/1.0d9
-    flush(6)
+    logical :: c1, c2
+    tAna = MPI_Wtime()
+    ! pair displacement and ncol exactly as ddS2tBuild
+    allocate(cnt(0:nprocs-1), dsp(0:nprocs-1))
+    nr = 6*nOwnF
+    call MPI_Allgather(nr, 1, MPI_INTEGER, cnt, 1, MPI_INTEGER, MPI_COMM_WORLD, IERR)
+    dsp(0) = 0
+    do r = 1, nprocs-1
+        dsp(r) = dsp(r-1) + cnt(r-1)
+    enddo
+    ncol = dsp(nprocs-1) + cnt(nprocs-1)
+    ! ddS2tBuild's check, which ran first in 1.28.1
+    if (ncol < 1) then
+        if (me == 0) write(*,*) 'EQ_S2T: no fault pair to build the operator on'
+        flush(6)
+        call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
+    endif
     ! ---- K2 ------------------------------------------------------------------
     n0 = nOwnEq
     call MPI_Bcast(n0, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, IERR)
@@ -1137,7 +1174,7 @@ subroutine ddS2tSchurFill(Amat, Fmm, l2g, fvec, xvec, pnOwn, pneq, pnLoc, allLoc
     CHKERRA(perr)
     parr = -1.0d0
     do ii = 1, 6*nOwnF
-        parr(ii) = dble(s2tDsp(me) + ii - 1)
+        parr(ii) = dble(dsp(me) + ii - 1)
     enddo
     call VecRestoreArray(floc, parr, perr)
     CHKERRA(perr)
@@ -1208,8 +1245,8 @@ subroutine ddS2tSchurFill(Amat, Fmm, l2g, fvec, xvec, pnOwn, pneq, pnLoc, allLoc
     enddo
     pncoo = ncoo
     pnl2 = pnOwn
-    if (me == 0) pnl2 = pnOwn + s2tNcol
-    pN2 = pneq + s2tNcol
+    if (me == 0) pnl2 = pnOwn + ncol
+    pN2 = pneq + ncol
     call MatCreate(PETSC_COMM_WORLD, K2, perr)
     CHKERRA(perr)
     call MatSetSizes(K2, pnl2, pnl2, pN2, pN2, perr)
@@ -1228,7 +1265,7 @@ subroutine ddS2tSchurFill(Amat, Fmm, l2g, fvec, xvec, pnOwn, pneq, pnLoc, allLoc
     CHKERRA(perr)
     ! ---- one factorization, the fault-pair dofs as the Schur set (rank 0) -----
     pnis = 0
-    if (me == 0) pnis = s2tNcol
+    if (me == 0) pnis = ncol
     allocate(cis(max(1,int(pnis))))
     do ii = 1, int(pnis)
         cis(ii) = n0 + ii - 1
@@ -1245,6 +1282,113 @@ subroutine ddS2tSchurFill(Amat, Fmm, l2g, fvec, xvec, pnOwn, pneq, pnLoc, allLoc
     call MatCholeskyFactorSymbolic(Fs, K2, PETSC_NULL_IS, finfo, perr)
     CHKERRA(perr)
     tSym = MPI_Wtime() - tSym
+    deallocate(cis, cnt, dsp)
+    ! a failed MUMPS analysis is only flagged in INFOG(1), not raised
+    p1 = 1
+    call MatMumpsGetInfog(Fs, p1, pinfo, perr)
+    CHKERRA(perr)
+    if (pinfo < 0) call schurAbort('the MUMPS Schur analysis failed (INFOG(1) < 0)')
+    tAna = MPI_Wtime() - tAna
+contains
+    PetscInt function k2Free(g)
+        ! K2 index of the free dof with Amat global index g: rank 0's free rows keep
+        ! their index, the other ranks' move up by the ncol pair rows.
+        PetscInt, intent(in) :: g
+        k2Free = g
+        if (g >= n0) k2Free = g + ncol
+    end function k2Free
+
+    subroutine schurAbort(msg)
+        character (len = *), intent(in) :: msg
+        write(*,'(A,I0,A,A)') 'EQ_S2T_SCHUR: rank ', me, ': ', msg
+        flush(6)
+        call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
+    end subroutine schurAbort
+end subroutine ddS2tSchurAnalyse
+
+subroutine ddS2tSchurFill(Fmm, xvec, pnOwn, pneq, nOwnF, &
+    nBE, beEl, beIdx, beEs, uloc, lbase, stnNode, s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, &
+    s2tS, s2tC, s2tY, s2tYall, s2tSu, s2tBuildSec, ncolGuard, K2, Fs, isc, finfo, tSym, tAna, gfree, cidx)
+    ! The Schur driver's operator (-eq_s2t_schur, ddDriverSchur), after ddS2tBuild with
+    ! farOnly (the far-field column s2tC, s2tCu is solved there; s2tS, s2tSu are zero).
+    ! K2, the Schur set isc and the MUMPS analysis of Fs come from ddS2tSchurAnalyse
+    ! (with finfo, its symbolic time tSym, its wall time tAna, gfree, cidx), run before
+    ! ddS2tSchurGuard; this routine starts at the numeric factorization and destroys isc,
+    ! Fs and K2.
+    !
+    ! S block: K2 is the stiffness over the free dofs (Amat) plus the s2tNcol fault-pair
+    ! dofs (rows and columns from the cached element stiffness beEs). One MUMPS Cholesky
+    ! factorization of K2 with the fault-pair dofs as the Schur set gives the dense
+    ! Schur complement Sc = K_CC - K_CF K_FF^-1 K_FC. The solve-built column for unit
+    ! pair dof c is u_F = -K_FF^-1 K_FC e_c (ddS2tRhs), traction = -(K_CF u_F + K_CC e_c)
+    ! (ddBoundFtKu), i.e. -Sc e_c, so s2tS = -1 x Sc (a sign flip, exact).
+    ! K2 layout: rank 0 owns its free rows, then the s2tNcol pair rows (global pair
+    ! order of s2tDsp); the other ranks own their free rows, shifted up by s2tNcol. The
+    ! Schur index set lives on rank 0 only: PETSc 3.25.5 aborts on a distributed Schur
+    ! set (src/mat/impls/aij/mpi/mumps/impl/imumps.c:2710-2712) and returns Sc whole on
+    ! rank 0. Rank-0 memory of Sc: s2tNcol^2 x 8 bytes (11346 pair dofs: 1.03 GB), held
+    ! while the columns are sent out in chunks of cb.
+    !
+    ! Which triangle of Sc is valid (PETSc 3.25.5, impl/imumps.c; MUMPS ICNTL(19)):
+    ! - 1 rank: PETSc sets ICNTL(19) = 2 for a Cholesky factor (imumps.c:2717); MUMPS
+    !   returns the lower triangle by columns, copied as is into the column-major
+    !   dense Sc (imumps.c:2555): the LOWER triangle is valid.
+    ! - more than 1 rank: PETSc sets ICNTL(19) = 1, Sc centralized on the host
+    !   (imumps.c:2709); MUMPS returns the lower triangle by rows (imumps.c:3317), which
+    !   read column-major is the upper triangle. PETSc's in-place MatTranspose meant to
+    !   fix that (imumps.c:2557-2559) does nothing here: K2 is flagged MAT_SPD, so the
+    !   factor has sym = 1 (imumps.c:3804) and F->schur is flagged MAT_SPD
+    !   (imumps.c:3274, which sets MAT_SYMMETRIC, matrix.c MatSetOption case MAT_SPD),
+    !   and MatTranspose skips an in-place transpose of a symmetric matrix
+    !   (src/mat/interface/matrix.c:5449, MatTranspose_Private). The UPPER triangle is valid.
+    ! The rule holds only with K2 flagged MAT_SPD, set in ddS2tSchurAnalyse.
+    !
+    ! Station rows: s2tSu(s,c) = e_s^T K_FF^-1 (-K_FC e_c) = -(K_FF^-1 e_s)^T K_FC e_c
+    ! (K_FF symmetric: Amat is assembled from one triangle of each element matrix and
+    ! flagged MAT_SPD), so one solve per station dof on the ordinary factor Fmm replaces
+    ! one solve per pair dof; K_FC enters as in ddS2tRhs. Every failure aborts.
+    use globalvar, only: dp, me, nprocs, IERR, ndof, nee, n4out, id, ien
+    use petscksp
+    use mpi
+    implicit none
+    Mat :: Fmm
+    Vec :: xvec
+    PetscInt, intent(in) :: pnOwn, pneq
+    integer (kind = 4), intent(in) :: nOwnF, nBE, beEl(:), beIdx(:,:), lbase(:)
+    real (kind = dp), intent(in) :: beEs(:,:,:)
+    real (kind = dp), intent(inout) :: uloc(:)
+    integer (kind = 4), allocatable, intent(in) :: stnNode(:)
+    integer (kind = 4), allocatable, intent(inout) :: s2tCnt(:), s2tDsp(:), s2tCntB(:), s2tDspB(:)
+    integer (kind = 4), intent(inout) :: s2tNrB
+    integer (kind = 4), intent(in) :: s2tNcol, s2tNst, ncolGuard
+    real (kind = dp), allocatable, intent(inout) :: s2tS(:,:), s2tC(:), s2tY(:), s2tYall(:), s2tSu(:,:)
+    real (kind = dp), intent(inout) :: s2tBuildSec
+    Mat :: K2, Fs
+    IS :: isc
+    MatFactorInfo :: finfo
+    real (kind = dp), intent(in) :: tSym, tAna
+    PetscInt, allocatable, intent(inout) :: gfree(:)
+    real (kind = dp), allocatable, intent(inout) :: cidx(:,:)
+    integer (kind = 4), parameter :: cb = 64
+    Mat :: Ssc, Bst, Xst
+    MatFactorSchurStatus :: sst
+    Vec :: vcol, xloc
+    PetscErrorCode :: perr
+    PetscInt :: rs, re, pnst, pk, pone, p1, pinfo
+    PetscScalar, pointer :: sa(:,:), parr(:)
+    PetscScalar :: vv(1)
+    PetscInt :: ri(1), cc(1)
+    real (kind = dp), allocatable :: sbuf(:,:), su(:,:), suG(:,:)
+    integer (kind = 8), allocatable :: gstL(:), gst(:)
+    integer (kind = 4) :: b, m1, m2, n2, j2, c0, nc, kk, jg, ig, il, ie, ll, jj, nn, nr, r, c
+    logical :: lowerValid, validNZ
+    integer (kind = 4) :: nOpp
+    real (kind = dp) :: t0, tNum, wv
+    t0 = MPI_Wtime()
+    if (s2tNcol /= ncolGuard) call schurAbort('the guard sized ncol differently from ddS2tBuild')
+    if (me == 0) write(*,'(A,I0,A,F0.3)') 'EQ_S2T_SCHUR ncol=', s2tNcol, ' rank0_dense_GB=', &
+        8.0d0*dble(s2tNcol)*dble(s2tNcol)/1.0d9
+    flush(6)
     tNum = MPI_Wtime()
     call MatCholeskyFactorNumeric(Fs, K2, finfo, perr)
     CHKERRA(perr)
@@ -1305,7 +1449,6 @@ subroutine ddS2tSchurFill(Amat, Fmm, l2g, fvec, xvec, pnOwn, pneq, pnLoc, allLoc
         call MatFactorRestoreSchurComplement(Fs, Ssc, sst, perr)
         CHKERRA(perr)
     endif
-    deallocate(cis)
     call ISDestroy(isc, perr)
     CHKERRA(perr)
     call MatDestroy(Fs, perr)
@@ -1404,20 +1547,14 @@ subroutine ddS2tSchurFill(Amat, Fmm, l2g, fvec, xvec, pnOwn, pneq, pnLoc, allLoc
     ! step 1 takes its velocity from uloc - uprev, which must start from zero
     uloc = 0.0d0
     call ddS2tRedistribute(s2tNcol, s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tS, s2tC, s2tY, s2tYall)
-    s2tBuildSec = s2tBuildSec + (MPI_Wtime() - t0)
+    ! the total covers K2 build + MUMPS analysis (tAna) + numeric + fill, as in 1.28.1;
+    ! the guard's own time between them is negligible and not counted
+    s2tBuildSec = s2tBuildSec + tAna + (MPI_Wtime() - t0)
     if (me == 0) write(*,'(A,ES13.5,A,ES13.5,A,A)') 'EQ_S2T_SCHUR sym_s=', tSym, ' num_s=', tNum, &
         ' triangle=', merge('lower', 'upper', lowerValid)
     if (me == 0) write(*,'(A,ES13.5,2I8)') 'EQ_S2T built sec ncol nbat ', s2tBuildSec, s2tNcol, 1
     flush(6)
 contains
-    PetscInt function k2Free(g)
-        ! K2 index of the free dof with Amat global index g: rank 0's free rows keep
-        ! their index, the other ranks' move up by the s2tNcol pair rows.
-        PetscInt, intent(in) :: g
-        k2Free = g
-        if (g >= n0) k2Free = g + s2tNcol
-    end function k2Free
-
     subroutine schurTriangle(nOpp, validNZ)
         ! board 22k: the first and last 4 columns of sa, all rows. nOpp counts the
         ! nonzeros of the triangle not read, validNZ says the read triangle has a
@@ -2642,7 +2779,7 @@ subroutine schurBuildS2t(self, pc, fvec, bvec, xvec, Fmm, Amat, l2g, pnOwn, pneq
         s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, s2tS, s2tC, s2tGall, s2tOwn, s2tY, s2tYall, s2tPair, &
         s2tSu, s2tCu, s2tU, s2tUprev, s2tBuildSec)
     use globalvar, only: dp, ndof, n4out
-    use ddS2tOperator, only: ddS2tBuild, ddS2tSchurFill, ddS2tSchurGuard
+    use ddS2tOperator, only: ddS2tBuild, ddS2tSchurAnalyse, ddS2tSchurFill, ddS2tSchurGuard
     class(ddDriverSchur), intent(inout) :: self
     PC :: pc
     Vec :: fvec, bvec, xvec
@@ -2660,18 +2797,27 @@ subroutine schurBuildS2t(self, pc, fvec, bvec, xvec, Fmm, Amat, l2g, pnOwn, pneq
     logical, allocatable, intent(inout) :: s2tPair(:)
     real (kind = dp), allocatable, intent(inout) :: s2tSu(:,:), s2tCu(:), s2tU(:), s2tUprev(:)
     real (kind = dp), intent(inout) :: s2tBuildSec
-    integer (kind = 4) :: ncolG, nst
-    ! the sized guard runs before ddS2tBuild allocates s2tS (board 22j); nst as ddS2tBuild sets s2tNst
+    integer (kind = 4) :: ncolG, nst, n0
+    Mat :: K2, Fs
+    IS :: isc
+    MatFactorInfo :: finfo
+    real (kind = dp) :: tSym, tAna
+    PetscInt, allocatable :: gfree(:)
+    real (kind = dp), allocatable :: cidx(:,:)
+    ! the sized guard runs after the MUMPS analysis of the Schur factorization and before
+    ! its numeric factorization and ddS2tBuild's dense blocks; nst as ddS2tBuild sets s2tNst
     nst = 0
     if (allocated(stnNode)) nst = ndof*n4out
-    call ddS2tSchurGuard(nOwnF, nst, ncolG)
+    call ddS2tSchurAnalyse(Amat, l2g, fvec, pnOwn, pneq, pnLoc, allLoc, nOwnEq, nOwnF, nLocF, locFlt, &
+        nBE, beEl, beIdx, beEs, K2, Fs, isc, finfo, tSym, n0, gfree, cidx, tAna)
+    call ddS2tSchurGuard(nOwnF, nst, pnOwn, pneq, Fs, ncolG)
     call ddS2tBuild(pc, fvec, bvec, xvec, Fmm, pnOwn, pneq, pnLoc, allLoc, nOwnF, nLocF, locFlt, nBE, beEl, beIdx, beEs, &
         rloc, uloc, lbase, nLocDof, stnNode, &
         s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, s2tS, s2tC, s2tGall, s2tOwn, s2tY, s2tYall, s2tPair, &
         s2tSu, s2tCu, s2tU, s2tUprev, s2tBuildSec, .true.)
-    call ddS2tSchurFill(Amat, Fmm, l2g, fvec, xvec, pnOwn, pneq, pnLoc, allLoc, nOwnEq, nOwnF, nLocF, locFlt, &
+    call ddS2tSchurFill(Fmm, xvec, pnOwn, pneq, nOwnF, &
         nBE, beEl, beIdx, beEs, uloc, lbase, stnNode, s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, &
-        s2tS, s2tC, s2tY, s2tYall, s2tSu, s2tBuildSec, ncolG)
+        s2tS, s2tC, s2tY, s2tYall, s2tSu, s2tBuildSec, ncolG, K2, Fs, isc, finfo, tSym, tAna, gfree, cidx)
 end subroutine schurBuildS2t
 
 end module ddDriver

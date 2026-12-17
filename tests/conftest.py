@@ -110,7 +110,7 @@ BUILD_TESTS = ("test_install_script_produces_a_working_binary",
                "test_slip_to_traction_refused_on_a_build_without_petsc")
 BUILD_ENV_FIX = ("export MACHINE=conda-linux; conda activate eqquasi-petsc "
                  "(from a bash script, load conda's shell hook first: see the "
-                 "Build section of CLAUDE.md and docs/user/getting-started.md)")
+                 "Build section of CLAUDE.md)")
 
 
 def build_env_problems(environ):

@@ -104,8 +104,9 @@ codes. The launcher normally passes the code through as the exit status.
   aborts. Remove it from `PETSC_OPTIONS` for a production run; a row outside
   the operator stops the run.
 * `EQ_S2T_SCHUR ncol=<n> rank0_dense_GB=<g>` (`solver = 4`): the PETSc option
-  `-eq_s2t_schur` (opt-in, off when absent; read only with `solver = 4`, other
-  solvers do not read it) builds the slip-to-traction operator from one MUMPS Schur-complement
+  `-eq_s2t_schur` (opt-in, off when absent; `solver = 4` only: with `solver`
+  2 or 3 the run stops with `PETSc option -eq_s2t_schur (or
+  -eq_s2t_schur_max_gb) is set but par.solver = ...`) builds the slip-to-traction operator from one MUMPS Schur-complement
   factorization instead of one solve per fault-pair dof. The far-field column
   is still one solve, and the station rows take one solve per station dof. The
   operator agrees with the default build to round-off, not bit for bit, and the
@@ -113,7 +114,19 @@ codes. The launcher normally passes the code through as the exit status.
   operator during the build, `rank0_dense_GB` = (number of fault-pair dofs)^2 x
   8 bytes (1.03 GB for `test.bp5.qdc.2000`). Set it with
   `PETSC_OPTIONS="-eq_s2t_schur"` before `bash run.sh`; `-eq_s2t_schur false`
-  is the same as leaving it out.
+  is the same as leaving it out with `solver = 4`.
+* `EQ_S2T_SCHUR_GUARD ncol=<n> est_GB=<e> limit_GB=<l> source=<option|meminfo>`
+  (`-eq_s2t_schur`): before the operator or the Schur factor is allocated,
+  rank 0 estimates the bytes of the dense blocks it will hold (the operator
+  rows, the station rows, two copies of the ncol x ncol Schur complement and
+  the column chunk; the sparse factor and the mesh are not counted, so peak
+  RSS is larger) and stops with `EQ_S2T_SCHUR_GUARD: -eq_s2t_schur needs an
+  estimated ... GB on rank 0, above the limit of ... GB` if the estimate is
+  over the limit. The limit is `-eq_s2t_schur_max_gb <GB>` if given, else half
+  of `MemAvailable` in `/proc/meminfo` on rank 0's node; if that file cannot
+  be read the run stops unless `-eq_s2t_schur_max_gb` is given.
+  `-eq_s2t_schur_max_gb` without `-eq_s2t_schur` stops the run. There is no
+  fallback to the default build.
 * `par.solver=3: more blocks than cells in a direction`: too many MPI ranks
   for the mesh. Lower `HPC_ncpu`.
 * `par.solver=3: fault N is not one rectangle of nodes on a single interior

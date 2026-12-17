@@ -106,7 +106,8 @@ codes. The launcher normally passes the code through as the exit status.
 * `EQ_S2T_SCHUR ncol=<n> rank0_dense_GB=<g>` (`solver = 4`): the PETSc option
   `-eq_s2t_schur` (opt-in, off when absent; `solver = 4` only: with `solver`
   2 or 3 the run stops with `PETSc option -eq_s2t_schur (or
-  -eq_s2t_schur_max_gb) is set but par.solver = ...`) builds the slip-to-traction operator from one MUMPS Schur-complement
+  -eq_s2t_schur_max_gb) is set but par.solver = ...`; `solver = 1` does not
+  start PETSc and does not read it) builds the slip-to-traction operator from one MUMPS Schur-complement
   factorization instead of one solve per fault-pair dof. The far-field column
   is still one solve, and the station rows take one solve per station dof. The
   operator agrees with the default build to round-off, not bit for bit, and the
@@ -119,8 +120,9 @@ codes. The launcher normally passes the code through as the exit status.
   (`-eq_s2t_schur`): before the operator or the Schur factor is allocated,
   rank 0 estimates the bytes of the dense blocks it will hold (the operator
   rows, the station rows, two copies of the ncol x ncol Schur complement and
-  the column chunk; the sparse factor and the mesh are not counted, so peak
-  RSS is larger) and stops with `EQ_S2T_SCHUR_GUARD: -eq_s2t_schur needs an
+  the column chunk; the sparse factors, the mesh and the dense station
+  right-hand sides of the station-row solves are not counted, so peak RSS is
+  larger) and stops with `EQ_S2T_SCHUR_GUARD: -eq_s2t_schur needs an
   estimated ... GB on rank 0, above the limit of ... GB` if the estimate is
   over the limit. The limit is `-eq_s2t_schur_max_gb <GB>` if given, else half
   of `MemAvailable` in `/proc/meminfo` on rank 0's node; if that file cannot

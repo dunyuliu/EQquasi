@@ -55,6 +55,31 @@ def test_no_tracked_files_under_the_scratch_root():
     )
 
 
+def test_no_machine_local_paths_in_tracked_code():
+    """Board 22y: a build hint in tests/conftest.py named one account's conda
+    install by absolute path, and two campaign drivers in scripts/ hardcoded the
+    checkout. Such a path breaks on every other machine and leaks an account
+    name. The patterns are assembled so this file does not match itself."""
+    import os
+    import subprocess
+    patterns = ("/" + "home" + "/", "anaconda" + "_knox")
+    r = subprocess.run(["git", "ls-files", "tests", "src", "scripts", "compset"],
+                       cwd=str(ROOT), capture_output=True, text=True, check=True)
+    files = [ln for ln in r.stdout.splitlines() if ln.strip()]
+    assert files, "git ls-files listed no tracked files under tests/ src/ scripts/ compset/"
+    hits = []
+    for rel in files:
+        path = ROOT / rel
+        # A tracked symlink's content is its target, which can be machine-local too.
+        text = (os.readlink(path) if path.is_symlink()
+                else path.read_bytes().decode("utf-8", errors="replace"))
+        for n, line in enumerate(text.splitlines(), 1):
+            if any(p in line for p in patterns):
+                hits.append(f"{rel}:{n}: {line.strip()[:120]}")
+    assert not hits, ("machine-local paths in tracked files (use a path derived "
+                      "from the checkout, or a pointer to the docs):\n" + "\n".join(hits))
+
+
 # --- version provenance ---------------------------------------------------
 
 def declared_version():

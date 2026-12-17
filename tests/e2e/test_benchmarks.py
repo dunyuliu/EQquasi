@@ -1257,6 +1257,14 @@ S2T_REFUSALS = {
                   "MatSolverType petsc does not support matrix type mpiaij", True),
     "superlu4": ("par.solver = 4\n", "-pc_factor_mat_solver_type superlu_dist",
                  "EQ_S2T: the factor solver type is 'superlu_dist', not mumps", True),
+    # The Schur driver's sized guard (board 22j) stops before ddS2tBuild allocates
+    # the operator; the option belongs to par.solver = 4 only (board 22i).
+    "schurguard4": ("par.solver = 4\n", "-eq_s2t_schur -eq_s2t_schur_max_gb 1e-6",
+                    "EQ_S2T_SCHUR_GUARD: -eq_s2t_schur needs an estimated", True),
+    "schur3": ("par.solver = 3\n", "-eq_s2t_schur",
+               "PETSc option -eq_s2t_schur (or -eq_s2t_schur_max_gb) is set but par.solver = 3", True),
+    "schur2": ("par.solver = 2\n", "-eq_s2t_schur",
+               "PETSc option -eq_s2t_schur (or -eq_s2t_schur_max_gb) is set but par.solver = 2", True),
 }
 
 

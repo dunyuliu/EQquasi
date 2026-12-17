@@ -191,7 +191,7 @@ solveTimeLoopMUMPS.o:      solveTimeLoopMUMPS.f90    globalvar.o onFaultHelpers.
              netcdf_io.o
 	$(FC) $(OPT) solveTimeLoopMUMPS.f90 -I${MUMPS_INC}        
 solveTimeLoopPETSc.o:      solveTimeLoopPETSc.f90    globalvar.o onFaultHelpers.o c8g2.o     shl.o       \
-             faulting.o  fric.o                \
+             solveTimeLoopPETScDD.o faulting.o  fric.o                \
              library_output.o        createMatrixHolderInCRSFormat.o       elemAssembleInCRS.o   \
              netcdf_io.o
 	$(FC) $(OPT) ${CPPFLAG} solveTimeLoopPETSc.f90 ${PETSC_INC}

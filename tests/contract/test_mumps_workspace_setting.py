@@ -6,7 +6,9 @@ asserts the setting exists, with value 100, at the place it can take effect:
 
 * MUMPS path: `mumps_par%ICNTL(14) = 100` after the JOB=-1 `call DMUMPS`
   (init resets ICNTL to defaults) and before the JOB=4 factorization call.
-* PETSc paths: `-mat_mumps_icntl_14` is set to '100' after
+* PETSc paths: since step 5 both loops take the KSP chain from ddDriver's
+  `defaultSetupKSP` (solveTimeLoopPETScDD.f90); the second test below pins that
+  solver 2 binds it before its KSPSetUp. `-mat_mumps_icntl_14` is set to '100' after
   PCFactorSetMatSolverType and before KSPSetFromOptions (which reads it),
   and KSPSetUp (the factorization) comes after.
 
@@ -41,7 +43,6 @@ def test_mumps_path_sets_icntl14_after_init_and_before_factorization():
 
 
 @pytest.mark.parametrize("path,setup", [
-    ("src/solveTimeLoopPETSc.f90", r"call\s+KSPSetUp\s*\(\s*ksp"),
     ("src/solveTimeLoopPETScDD.f90", r"call\s+KSPSetUp\s*\(\s*ksp"),
 ])
 def test_petsc_path_sets_icntl14_100_between_solver_type_and_setup(path, setup):
@@ -53,3 +54,12 @@ def test_petsc_path_sets_icntl14_100_between_solver_type_and_setup(path, setup):
     assert solver < setting < from_opts < setup_at, (
         f"{path}: order solver type {solver}, icntl_14=100 {setting}, "
         f"KSPSetFromOptions {from_opts}, KSPSetUp {setup_at}")
+
+
+def test_solver2_binds_the_driver_ksp_chain_before_kspsetup():
+    """Solver 2 holds no KSP chain of its own: it calls the driver's setupKSP, which the test above orders."""
+    code = strip_fortran_comments(read("src/solveTimeLoopPETSc.f90"))
+    assert not re.search(r"call\s+PCFactorSetMatSolverType|call\s+KSPCreate|'-mat_mumps_icntl_14'", code, re.I)
+    bound = _pos(code, r"call\s+drv%setupKSP\s*\(\s*Amat\s*,\s*ksp\s*,\s*pc\s*\)")
+    setup_at = _pos(code, r"call\s+KSPSetUp\s*\(\s*ksp", bound)
+    assert bound < setup_at

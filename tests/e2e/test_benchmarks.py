@@ -956,6 +956,9 @@ S2_GAMG_OPTIONS = "-ksp_type cg -pc_type gamg -ksp_rtol 1e-12"  # test_solver2_c
 # Measured 2026-12-17 at 1 rank, load 48: CG+GAMG 6.1 s/step, direct 1.2 s/step
 # plus 12 s factorization; 11 steps took 106 s for the pair. Fewer steps do not
 # work: at 8 solver 2 writes no p1output/p2output, which DD_EXPECTED_KINDS requires.
+# Wall budget 333 s for the pair (3x the 111 s worst measured, load 49): the
+# board's 2 min was a target with no margin, and the CG+GAMG leg scales with
+# host load. No timeout enforces it (_dd_run_one has none); e2e_fast only.
 S2_GAMG_NSTEP = 11
 
 

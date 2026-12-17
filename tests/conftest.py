@@ -102,6 +102,49 @@ def load_case_params(case):
                 sys.path.remove(p)
 
 
+# Board 22v: the tests that compile the solver. A sweep started from a shell
+# without the build env ran 144 other cases for ~75 min before these two
+# failed on src/makefile:114 (MACHINE=conda-linux with CONDA_PREFIX empty)
+# and install.eqquasi.sh:86 (no $CONDA_PREFIX/bin/mpif90).
+BUILD_TESTS = ("test_install_script_produces_a_working_binary",
+               "test_slip_to_traction_refused_on_a_build_without_petsc")
+BUILD_ENV_FIX = ("export MACHINE=conda-linux; "
+                 'eval "$(/home/staff/dliu/anaconda_knox/bin/conda shell.bash hook)"; '
+                 "conda activate eqquasi-petsc")
+
+
+def build_env_problems(environ):
+    """What the build tests' compile would trip on, read from `environ`; empty
+    when nothing is missing. MACHINE is required (rule 9); for conda-linux the
+    compile reads mpif90 and the MUMPS header from the activated env."""
+    import os
+    machine = environ.get("MACHINE", "")
+    if not machine:
+        return ["MACHINE is unset"]
+    if machine != "conda-linux":
+        return []
+    prefix = environ.get("CONDA_PREFIX", "")
+    if not prefix:
+        return ["MACHINE=conda-linux but CONDA_PREFIX is empty (no env activated)"]
+    need = [os.path.join(prefix, "bin", "mpif90"),
+            os.path.join(prefix, "include", "dmumps_struc.h")]
+    return [f"{p} is missing (CONDA_PREFIX={prefix})" for p in need if not os.path.exists(p)]
+
+
+def pytest_collection_finish(session):
+    """Stop the whole session before the first test when a build test is
+    selected and its build env is missing (rule 3a: fail, never skip)."""
+    import os
+    import pytest
+    names = {getattr(i, "originalname", None) or i.name for i in session.items}
+    if not names.intersection(BUILD_TESTS):
+        return
+    problems = build_env_problems(os.environ)
+    if problems:
+        pytest.exit("build env missing for " + ", ".join(sorted(names.intersection(BUILD_TESTS)))
+                    + ": " + "; ".join(problems) + ". Fix: " + BUILD_ENV_FIX, returncode=4)
+
+
 def pytest_collection_modifyitems(config, items):
     """Tag each test with the tier it lives in, so -m unit/contract/... works."""
     import pathlib as _pl

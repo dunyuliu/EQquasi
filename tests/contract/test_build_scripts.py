@@ -171,3 +171,54 @@ def test_binary_on_disk_is_built_from_the_current_source():
         f"{declared}. Every result and reference produced from it describes "
         f"older code. Rebuild: bash install.eqquasi.sh -m <host>   "
         f"(utig, ubuntu, conda-linux, ...)")
+
+
+# Board 22v: conftest stops a session that selects a build test without its
+# build env, in seconds instead of after the ~75 min e2e_fast sweep.
+def _fake_conda_prefix(tmp_path, header=True):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "include").mkdir()
+    (tmp_path / "bin" / "mpif90").write_text("")
+    if header:
+        (tmp_path / "include" / "dmumps_struc.h").write_text("")
+    return str(tmp_path)
+
+
+def test_build_env_check_requires_machine():
+    from conftest import build_env_problems
+    assert build_env_problems({}) == ["MACHINE is unset"]
+
+
+def test_build_env_check_refuses_conda_linux_without_an_activated_env():
+    from conftest import build_env_problems
+    problems = build_env_problems({"MACHINE": "conda-linux"})
+    assert len(problems) == 1 and "CONDA_PREFIX is empty" in problems[0], problems
+
+
+def test_build_env_check_names_the_missing_mumps_header(tmp_path):
+    from conftest import build_env_problems
+    prefix = _fake_conda_prefix(tmp_path, header=False)
+    problems = build_env_problems({"MACHINE": "conda-linux", "CONDA_PREFIX": prefix})
+    assert len(problems) == 1 and problems[0].startswith(
+        str(Path(prefix) / "include" / "dmumps_struc.h")), problems
+
+
+def test_build_env_check_passes_an_activated_conda_env(tmp_path):
+    from conftest import build_env_problems
+    prefix = _fake_conda_prefix(tmp_path)
+    assert build_env_problems({"MACHINE": "conda-linux", "CONDA_PREFIX": prefix}) == []
+
+
+def test_session_selecting_a_build_test_without_env_stops_before_any_test():
+    """No MACHINE in the env: pytest must exit nonzero at collection with the
+    fix in its message, and run nothing (the 22v sweep ran 144 cases first)."""
+    import os
+    env = {k: v for k, v in os.environ.items() if k not in ("MACHINE", "CONDA_PREFIX")}
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                        "-m", "e2e_fast", "-k", "install_script",
+                        str(ROOT / "tests" / "e2e" / "test_clean_build.py")],
+                       cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=120)
+    out = r.stdout + r.stderr
+    assert r.returncode == 4, f"exit {r.returncode}, want 4 (pytest.exit):\n{out[-2000:]}"
+    assert "MACHINE is unset" in out and "conda activate eqquasi-petsc" in out, out[-2000:]
+    assert " passed" not in out and " failed" not in out, out[-2000:]

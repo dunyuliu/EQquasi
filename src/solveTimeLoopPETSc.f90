@@ -125,9 +125,21 @@ subroutine solveTimeLoopPETSc
     real (kind = dp) :: startTime, endTime, timeUsedInFactorization,&
         timeUsedInComputing
     character (len = 50) :: netcdf_outfile, output_type
+    PetscBool :: s2tHas, s2tMaxHas
 
     call PetscInitialize(PETSC_NULL_CHARACTER, perr)
     CHKERRA(perr)
+    ! -eq_s2t_schur and -eq_s2t_schur_max_gb belong to par.solver = 4 (board 22i)
+    call PetscOptionsHasName(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-eq_s2t_schur', s2tHas, perr)
+    CHKERRA(perr)
+    call PetscOptionsHasName(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-eq_s2t_schur_max_gb', s2tMaxHas, perr)
+    CHKERRA(perr)
+    if (s2tHas .or. s2tMaxHas) then
+        if (me == 0) write(*,'(A,I0,A)') 'PETSc option -eq_s2t_schur (or -eq_s2t_schur_max_gb) is set but par.solver = ', &
+            sol_op, '; it applies to par.solver = 4 only. Remove it or set par.solver = 4. Refusing.'
+        flush(6)
+        call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
+    endif
 
     call getScalarOnFaultQuant
 

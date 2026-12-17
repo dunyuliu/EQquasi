@@ -955,9 +955,94 @@ subroutine ddS2tBuild(pc, fvec, bvec, xvec, Fmm, pnOwn, pneq, pnLoc, allLoc, nOw
     flush(6)
 end subroutine ddS2tBuild
 
+subroutine ddS2tSchurGuard(nOwnF, nst, ncolG)
+    ! Sized guard of the Schur driver (board 22j), called by schurBuildS2t before
+    ! ddS2tBuild allocates s2tS and so before the factorization. ncolG = 6 x the global
+    ! fault-pair count; ddS2tSchurFill checks it equals the s2tNcol ddS2tBuild sets.
+    ! Rank-0 bytes at peak, 8 bytes a value, every ncol-wide dense block rank 0 holds
+    ! at once; nr0 = max(1, 6*nOwnF(rank 0)) (s2tS rows), nrB0 = max(1, ncol/nprocs)
+    ! (rank 0's block after ddS2tRedistribute), nst = max(1, station rows) (s2tSu):
+    !   phase 1 ddS2tBuild (farOnly):           s2tS (nr0 x ncol) + s2tSu (nst x ncol)
+    !   phase 2 factorization and column copy:  s2tS + s2tSu + sbuf (ncol x 64)
+    !           + 2 x ncol^2 (MUMPS's Schur front in its workspace, and PETSc's F->schur
+    !           dense buffer MUMPS copies into; MatFactorGetSchurComplement adds no copy)
+    !   phase 3 station rows (Fs destroyed):    s2tS + s2tSu + su + suG (nst x ncol each)
+    !   phase 4 ddS2tRedistribute:              s2tS + Sn (nrB0 x ncol) + s2tSu
+    !           + sb, rb ((nr0 + nrB0) x 64)
+    ! est = max over the four phases. The sparse K2 triplets and the MUMPS factor of
+    ! the free block are not counted. Limit: -eq_s2t_schur_max_gb if given, else
+    ! 0.5 x MemAvailable of /proc/meminfo on rank 0; neither readable: abort.
+    use globalvar, only: dp, me, nprocs, IERR
+    use petscksp
+    use mpi
+    implicit none
+    integer (kind = 4), intent(in) :: nOwnF, nst
+    integer (kind = 4), intent(out) :: ncolG
+    PetscReal :: limGB
+    PetscBool :: limSet
+    PetscErrorCode :: perr
+    integer (kind = 4) :: nf, ios, u, dec
+    real (kind = dp) :: nc, r0, rB, s, ph(4), estGB, availKB
+    character (len = 256) :: line
+    character (len = 8) :: src
+    call MPI_Allreduce(nOwnF, nf, 1, MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, IERR)
+    ncolG = 6*nf
+    call PetscOptionsGetReal(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-eq_s2t_schur_max_gb', limGB, limSet, perr)
+    CHKERRA(perr)
+    dec = 0
+    if (me == 0) then
+        nc = dble(ncolG)
+        r0 = dble(max(1, 6*nOwnF))
+        rB = dble(max(1, ncolG/nprocs))
+        s = dble(max(1, nst))
+        ph(1) = (r0 + s)*nc
+        ph(2) = (r0 + s + 64.0d0)*nc + 2.0d0*nc*nc
+        ph(3) = (r0 + 3.0d0*s)*nc
+        ph(4) = (r0 + rB + s)*nc + (r0 + rB)*64.0d0
+        estGB = 8.0d0*maxval(ph)/1.0d9
+        src = 'option'
+        if (.not. limSet) then
+            src = 'meminfo'
+            availKB = -1.0d0
+            open(newunit = u, file = '/proc/meminfo', status = 'old', action = 'read', iostat = ios)
+            if (ios == 0) then
+                do
+                    read(u, '(A)', iostat = ios) line
+                    if (ios /= 0) exit
+                    if (line(1:13) == 'MemAvailable:') then
+                        read(line(14:), *, iostat = ios) availKB
+                        if (ios /= 0) availKB = -1.0d0
+                        exit
+                    endif
+                enddo
+                close(u)
+            endif
+            if (availKB <= 0.0d0) then
+                write(*,*) 'EQ_S2T_SCHUR_GUARD: -eq_s2t_schur cannot read MemAvailable from /proc/meminfo ', &
+                    'for its memory limit; give the limit with -eq_s2t_schur_max_gb <GB>. Refusing.'
+                dec = 2
+            endif
+            limGB = 0.5d0*availKB*1024.0d0/1.0d9
+        endif
+        if (dec == 0) then
+            write(*,'(A,I0,A,ES11.4,A,ES11.4,A,A)') 'EQ_S2T_SCHUR_GUARD ncol=', ncolG, ' est_GB=', estGB, &
+                ' limit_GB=', limGB, ' source=', trim(src)
+            if (estGB > limGB) then
+                write(*,'(A,ES11.4,A,ES11.4,A)') 'EQ_S2T_SCHUR_GUARD: -eq_s2t_schur needs an estimated ', estGB, &
+                    ' GB on rank 0, above the limit of ', limGB, &
+                    ' GB; raise the limit with -eq_s2t_schur_max_gb <GB> or remove -eq_s2t_schur. Refusing.'
+                dec = 1
+            endif
+        endif
+        flush(6)
+    endif
+    call MPI_Bcast(dec, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, IERR)
+    if (dec /= 0) call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
+end subroutine ddS2tSchurGuard
+
 subroutine ddS2tSchurFill(Amat, Fmm, l2g, fvec, xvec, pnOwn, pneq, pnLoc, allLoc, nOwnEq, nOwnF, nLocF, locFlt, &
     nBE, beEl, beIdx, beEs, uloc, lbase, stnNode, s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, &
-    s2tS, s2tC, s2tY, s2tYall, s2tSu, s2tBuildSec)
+    s2tS, s2tC, s2tY, s2tYall, s2tSu, s2tBuildSec, ncolGuard)
     ! The Schur driver's operator (-eq_s2t_schur, ddDriverSchur), after ddS2tBuild with
     ! farOnly (the far-field column s2tC, s2tCu is solved there; s2tS, s2tSu are zero).
     !
@@ -1007,7 +1092,7 @@ subroutine ddS2tSchurFill(Amat, Fmm, l2g, fvec, xvec, pnOwn, pneq, pnLoc, allLoc
     integer (kind = 4), allocatable, intent(in) :: stnNode(:)
     integer (kind = 4), allocatable, intent(inout) :: s2tCnt(:), s2tDsp(:), s2tCntB(:), s2tDspB(:)
     integer (kind = 4), intent(inout) :: s2tNrB
-    integer (kind = 4), intent(in) :: s2tNcol, s2tNst
+    integer (kind = 4), intent(in) :: s2tNcol, s2tNst, ncolGuard
     real (kind = dp), allocatable, intent(inout) :: s2tS(:,:), s2tC(:), s2tY(:), s2tYall(:), s2tSu(:,:)
     real (kind = dp), intent(inout) :: s2tBuildSec
     integer (kind = 4), parameter :: cb = 64
@@ -1029,9 +1114,11 @@ subroutine ddS2tSchurFill(Amat, Fmm, l2g, fvec, xvec, pnOwn, pneq, pnLoc, allLoc
     integer (kind = 8), allocatable :: gstL(:), gst(:)
     integer (kind = 4) :: n0, b, m1, m2, n1, n2, j1, j2, ipass, c0, nc, kk, jg, ig, il, ie, ii, ll, jj, nn, nr, r, c
     integer (kind = 8) :: ncoo
-    logical :: c1, c2, lowerValid
+    logical :: c1, c2, lowerValid, validNZ
+    integer (kind = 4) :: nOpp
     real (kind = dp) :: t0, tSym, tNum, wv
     t0 = MPI_Wtime()
+    if (s2tNcol /= ncolGuard) call schurAbort('the guard sized ncol differently from ddS2tBuild')
     if (me == 0) write(*,'(A,I0,A,F0.3)') 'EQ_S2T_SCHUR ncol=', s2tNcol, ' rank0_dense_GB=', &
         8.0d0*dble(s2tNcol)*dble(s2tNcol)/1.0d9
     flush(6)
@@ -1176,6 +1263,14 @@ subroutine ddS2tSchurFill(Amat, Fmm, l2g, fvec, xvec, pnOwn, pneq, pnLoc, allLoc
         call MatDenseGetArrayRead(Ssc, sa, perr)
         CHKERRA(perr)
         if (size(sa,1) /= s2tNcol .or. size(sa,2) /= s2tNcol) call schurAbort('the Schur complement is not ncol x ncol')
+        ! board 22k: the read triangle must hold a nonzero off the diagonal; on one rank the
+        ! triangle not read must be all zero. On bp5 at 4 ranks (upper read) the lower
+        ! triangle held nonzeros that are not the transpose, so nothing is checked there.
+        call schurTriangle(nOpp, validNZ)
+        if (.not. validNZ) call schurAbort('the ' // merge('lower', 'upper', lowerValid) // &
+            ' triangle of the Schur complement (the one read) is zero off the diagonal in its first and last 4 columns')
+        if (lowerValid .and. nOpp > 0) call schurAbort('the upper triangle of the Schur complement (not read) is not zero '// &
+            'in its first and last 4 columns on one rank; the lower-triangle rule does not hold')
     endif
     allocate(sbuf(s2tNcol,cb), stat = ie)
     if (ie /= 0) call schurAbort('cannot allocate the column chunk')
@@ -1322,6 +1417,29 @@ contains
         k2Free = g
         if (g >= n0) k2Free = g + s2tNcol
     end function k2Free
+
+    subroutine schurTriangle(nOpp, validNZ)
+        ! board 22k: the first and last 4 columns of sa, all rows. nOpp counts the
+        ! nonzeros of the triangle not read, validNZ says the read triangle has a
+        ! nonzero off the diagonal.
+        integer (kind = 4), intent(out) :: nOpp
+        logical, intent(out) :: validNZ
+        integer (kind = 4) :: k, i, j
+        nOpp = 0
+        validNZ = .false.
+        do k = 1, 8
+            j = merge(k, s2tNcol - 8 + k, k <= 4)
+            if (j < 1 .or. j > s2tNcol) cycle
+            do i = 1, s2tNcol
+                if (i == j) cycle
+                if ((i < j) .eqv. lowerValid) then
+                    if (sa(i,j) /= 0.0d0) nOpp = nOpp + 1
+                else
+                    if (sa(i,j) /= 0.0d0) validNZ = .true.
+                endif
+            enddo
+        enddo
+    end subroutine schurTriangle
 
     subroutine schurAbort(msg)
         character (len = *), intent(in) :: msg
@@ -2523,8 +2641,8 @@ subroutine schurBuildS2t(self, pc, fvec, bvec, xvec, Fmm, Amat, l2g, pnOwn, pneq
         nBE, beEl, beIdx, beEs, rloc, uloc, lbase, nLocDof, stnNode, &
         s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, s2tS, s2tC, s2tGall, s2tOwn, s2tY, s2tYall, s2tPair, &
         s2tSu, s2tCu, s2tU, s2tUprev, s2tBuildSec)
-    use globalvar, only: dp
-    use ddS2tOperator, only: ddS2tBuild, ddS2tSchurFill
+    use globalvar, only: dp, ndof, n4out
+    use ddS2tOperator, only: ddS2tBuild, ddS2tSchurFill, ddS2tSchurGuard
     class(ddDriverSchur), intent(inout) :: self
     PC :: pc
     Vec :: fvec, bvec, xvec
@@ -2542,13 +2660,18 @@ subroutine schurBuildS2t(self, pc, fvec, bvec, xvec, Fmm, Amat, l2g, pnOwn, pneq
     logical, allocatable, intent(inout) :: s2tPair(:)
     real (kind = dp), allocatable, intent(inout) :: s2tSu(:,:), s2tCu(:), s2tU(:), s2tUprev(:)
     real (kind = dp), intent(inout) :: s2tBuildSec
+    integer (kind = 4) :: ncolG, nst
+    ! the sized guard runs before ddS2tBuild allocates s2tS (board 22j); nst as ddS2tBuild sets s2tNst
+    nst = 0
+    if (allocated(stnNode)) nst = ndof*n4out
+    call ddS2tSchurGuard(nOwnF, nst, ncolG)
     call ddS2tBuild(pc, fvec, bvec, xvec, Fmm, pnOwn, pneq, pnLoc, allLoc, nOwnF, nLocF, locFlt, nBE, beEl, beIdx, beEs, &
         rloc, uloc, lbase, nLocDof, stnNode, &
         s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, s2tS, s2tC, s2tGall, s2tOwn, s2tY, s2tYall, s2tPair, &
         s2tSu, s2tCu, s2tU, s2tUprev, s2tBuildSec, .true.)
     call ddS2tSchurFill(Amat, Fmm, l2g, fvec, xvec, pnOwn, pneq, pnLoc, allLoc, nOwnEq, nOwnF, nLocF, locFlt, &
         nBE, beEl, beIdx, beEs, uloc, lbase, stnNode, s2tCnt, s2tDsp, s2tCntB, s2tDspB, s2tNrB, s2tNcol, s2tNst, &
-        s2tS, s2tC, s2tY, s2tYall, s2tSu, s2tBuildSec)
+        s2tS, s2tC, s2tY, s2tYall, s2tSu, s2tBuildSec, ncolG)
 end subroutine schurBuildS2t
 
 end module ddDriver
@@ -2652,7 +2775,7 @@ subroutine solveTimeLoopPETScDD
     PetscInt                   :: kspIts, totalKSPIts, nKSPSolves, minKSPIts, maxKSPIts
     PetscInt                   :: itsAtLastProgress, solvesAtLastProgress
     PetscBool                  :: s2tPlantSet
-    PetscBool                  :: s2tSchurOn, s2tSchurSet
+    PetscBool                  :: s2tSchurOn, s2tSchurSet, s2tHas, s2tMaxHas
     PetscInt                   :: s2tPlantRow
     integer (kind = 4)         :: s2tPlantLoc
     PetscBool                  :: s2tNanSet
@@ -2716,6 +2839,23 @@ subroutine solveTimeLoopPETScDD
 
     call PetscInitialize(PETSC_NULL_CHARACTER, perr)
     CHKERRA(perr)
+    ! -eq_s2t_schur belongs to par.solver = 4, -eq_s2t_schur_max_gb to -eq_s2t_schur (board 22i)
+    call PetscOptionsHasName(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-eq_s2t_schur', s2tHas, perr)
+    CHKERRA(perr)
+    call PetscOptionsHasName(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, '-eq_s2t_schur_max_gb', s2tMaxHas, perr)
+    CHKERRA(perr)
+    if ((s2tHas .or. s2tMaxHas) .and. sol_op /= 4) then
+        if (me == 0) write(*,'(A,I0,A)') 'PETSc option -eq_s2t_schur (or -eq_s2t_schur_max_gb) is set but par.solver = ', &
+            sol_op, '; it applies to par.solver = 4 only. Remove it or set par.solver = 4. Refusing.'
+        flush(6)
+        call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
+    endif
+    if (s2tMaxHas .and. .not. s2tHas) then
+        if (me == 0) write(*,*) 'PETSc option -eq_s2t_schur_max_gb is set without -eq_s2t_schur; it sizes the ', &
+            'Schur driver only. Remove it or add -eq_s2t_schur. Refusing.'
+        flush(6)
+        call MPI_ABORT(MPI_COMM_WORLD, 1, IERR)
+    endif
 
     if (.not. ddActive) then
         if (me == 0) write(*,*) 'par.solver=3: the per-rank mesh was not set up ', &

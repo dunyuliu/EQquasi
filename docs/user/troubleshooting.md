@@ -116,19 +116,26 @@ codes. The launcher normally passes the code through as the exit status.
   8 bytes (1.03 GB for `test.bp5.qdc.2000`). Set it with
   `PETSC_OPTIONS="-eq_s2t_schur"` before `bash run.sh`; `-eq_s2t_schur false`
   is the same as leaving it out with `solver = 4`.
-* `EQ_S2T_SCHUR_GUARD ncol=<n> est_GB=<e> limit_GB=<l> source=<option|meminfo>`
-  (`-eq_s2t_schur`): before the operator or the Schur factor is allocated,
-  rank 0 estimates the bytes of the dense blocks it will hold (the operator
-  rows, the station rows, two copies of the ncol x ncol Schur complement and
-  the column chunk; the sparse factors, the mesh and the dense station
-  right-hand sides of the station-row solves are not counted, so peak RSS is
-  larger) and stops with `EQ_S2T_SCHUR_GUARD: -eq_s2t_schur needs an
-  estimated ... GB on rank 0, above the limit of ... GB` if the estimate is
-  over the limit. The limit is `-eq_s2t_schur_max_gb <GB>` if given, else half
-  of `MemAvailable` in `/proc/meminfo` on rank 0's node; if that file cannot
-  be read the run stops unless `-eq_s2t_schur_max_gb` is given.
-  `-eq_s2t_schur_max_gb` without `-eq_s2t_schur` stops the run. There is no
-  fallback to the default build.
+* `EQ_S2T_SCHUR_GUARD ncol=<n> nodes=<k> projected_GB=<p> limit_GB=<l>
+  source=<option|meminfo> worst_projected_GB=<wp> worst_limit_GB=<wl>
+  worst_ranks=<m>` (`-eq_s2t_schur`): after the MUMPS analysis of the Schur
+  factorization and before its numeric factorization and the dense operator
+  are allocated, every rank projects its own growth: the dense blocks it will
+  hold at once (its operator rows, the station rows, the column chunk, the
+  dense station right-hand sides and solutions, its block after the
+  redistribution, and on rank 0 two copies of the ncol x ncol Schur complement)
+  plus MUMPS's estimate of its in-core Schur factorization data on that rank
+  (`INFO(15)`). The projections are summed over the ranks of each node
+  (`projected_GB` is rank 0's node, `worst_*` the node closest to or furthest
+  over its limit, `worst_ranks` its rank count). The ordinary factor, the
+  sparse Schur matrix and the MUMPS analysis exist before the guard and are not
+  projected; the mesh is not counted either. A node over its limit stops the
+  run with `EQ_S2T_SCHUR_GUARD: -eq_s2t_schur needs an estimated ... GB on a
+  node of ... ranks, above the limit of ... GB`. The limit is per node:
+  `-eq_s2t_schur_max_gb <GB>` if given, else half of `MemAvailable` in
+  `/proc/meminfo` read on each node; if that file cannot be read the run stops
+  unless `-eq_s2t_schur_max_gb` is given. `-eq_s2t_schur_max_gb` without
+  `-eq_s2t_schur` stops the run. There is no fallback to the default build.
 * `par.solver=3: more blocks than cells in a direction`: too many MPI ranks
   for the mesh. Lower `HPC_ncpu`.
 * `par.solver=3: fault N is not one rectangle of nodes on a single interior

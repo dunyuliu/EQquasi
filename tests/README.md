@@ -16,7 +16,7 @@ so `-m <tier>` works without decorating anything.
 | `unit/` | numerics checkable in-process: the pore-pressure operator, the initial-condition inversion | ms | numpy |
 | `contract/` | output formats against sections 4.1-4.3, compset/README consistency, build invocation, CI and release gates | ms | nothing |
 | `regression/` | one guard per defect this project actually hit | ms | nothing |
-| `e2e/` | builds the solver and runs a benchmark, diffed against a frozen result | minutes | gfortran, MPI, MUMPS |
+| `e2e/` | builds the solver and runs a benchmark, diffed against a frozen result | minutes | gfortran, MPI, MUMPS; `MACHINE` exported and, for `conda-linux`, `eqquasi-petsc` activated in pytest's own shell (`CLAUDE.md`, Build): a session selecting a build test stops at collection without them (`conftest.py`, board 22v) |
 
 `e2e` is excluded by default via `addopts` in `pytest.ini`, because it compiles
 and runs. Everything else is static and fast enough to run on every save.

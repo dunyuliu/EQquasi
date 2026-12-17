@@ -2185,3 +2185,32 @@ Closes the UNEXPLAINED bp7 np4 RK45 item of the step 4b gate: NOISE, no code cha
 - Owner decisions 1 and 2 of round 5 still open; nothing acted on.
 - Rows opened: 22f (contract test MINOR of the step 5 audit) and 22g (CG and GAMG gate case), both P3, test owner. Undo: delete 22f and 22g and restore row 22's title and source sentence.
 - Next: a release conductor dispatched for v1.27.9. Running: nothing at the time of writing (the note's statement; no `ps` line quoted). To reap after merge: worktrees board-step5, research-r6-board.
+
+### Row 1, release v1.27.9 (batch 1.27.6 to 1.27.9) (2026-12-17)
+
+- Released: tag `v1.27.9` (annotated, object `ff745617f3fc778bee22d9d26d5d1815bc685845`, peeled `2228421bf78ebf30d96c4f611dcd3486dd4603c5`, master after pull request 402; `git ls-remote origin refs/tags/v1.27.9 'refs/tags/v1.27.9^{}'` prints both). Release page https://github.com/dunyuliu/EQquasi/releases/tag/v1.27.9 is Latest (`gh release list`). It covers four versions, each named in `docs/dev/release_notes_v1.27.9.md` (rule 21c; `git log v1.27.5..2228421 -G'EQQUASI_VERSION *=' -- src/globalvar.f90` lists four bumps): 1.27.6 (`0626d14`), 1.27.7 (`6406702`), 1.27.8 (`81cb3fb`) and 1.27.9 (`322c478`). The notes land in this board pull request, which is not the tag target.
+- Authority: the owner's 2026-12-14 "/research and autopilot self evolve" on this row. A patch release is unattended under rule 21. Research round 6, ranking point 1. No major bump, no package publish.
+- Gate (`tests/release_gate.sh` on exactly `2228421`, MACHINE=conda-linux, `GATE_LOCK` `scratch/locks/heavy.lock`, launched under a shared `scratch/heavy.lock` and a 28800 s wall cap; launcher `runs/20261217_release_1.27.9_gate_2228421/launch.sh`). `g/status.txt`, read this session, reads `build rc=0`, `fast rc=0`, `e2e_full rc=0` and `done PASS`:
+
+| Gate | Result (file read) |
+|---|---|
+| Fast tier (`g/fast.log`) | 482 passed, 184 deselected, 1:52 |
+| Full `-m e2e` (`g/e2e_full.log`) | 184 passed, 482 deselected, 3 warnings, 4:09:47 (host load 16 to 21 at start) |
+| Skips (`grep -ci skipped` on `build.log`, `fast.log`, `e2e_full.log`) | 0, 0, 0 |
+| CI | run 49971007151, attempt 1, success on `2228421` (`gh run view --json conclusion,attempt,headSha`) |
+| Stranger clone of `2228421`, README followed under `env -i` with an empty HOME (`scratch/stranger_1.27.9/stranger.log`) | env create 222 s, install 57 s, `case.setup` 1 s; `bp5.qdc.2000` `run.sh` on 3 ranks `rc=0` in 3373 s, 4483 steps, 0.7501 s/step, factorization 5.34 s, peak RSS 1109532 kB (`/usr/bin/time -v` on `run.sh`: largest single process, not a maximum over rank files); load about 19 |
+
+- Stranger-clone harness note: the first attempt stopped at `install.eqquasi.sh:55` (`MACH: unbound variable`). The harness script's own `set -u` had leaked into the sourced install script, and a new user's shell has none. The fix was `set +u` around the `source` in `runs/20261217_release_1.27.9_gate_2228421/stranger.sh`. The rerun started from a fresh clone; the first attempt is kept at `scratch/stranger_1.27.9_try1_harness_nounset`. It is not a README defect.
+- Audit (rules 21a, 21c): one read-only code audit of `v1.27.5..2228421`, quoted verbatim in the notes. Verdict: PASS, BLOCKER 0, MAJOR 0, MINOR 3, plus one INFO.
+  - MINOR, new: `tests/contract/test_mumps_workspace_setting.py:46` passes for the distributed loop on file layout alone; no test checks that the loop calls `drv%setupKSP`. The conductor re-read it against the source (the parametrize entry at lines 45 to 47 names only the `KSPSetUp` pattern).
+  - MINOR: `test_mumps_workspace_setting.py:64`, already row 22f.
+  - MINOR: the comment at `src/solveTimeLoopPETScDD.f90:1761`, wording only; recorded at step 4c.
+  - INFO: `defaultSolve` sets `kspIts = 0` on a negative reason, which is runtime-inert.
+  - The new MINOR at line 46 is not a board item yet. It is proposed to the rules owner as 22h: same owner and pull request as 22a and 22f.
+- Solver 2 CG + GAMG evidence cited in the notes: research round 6, `runs/20261216_r6_s2gamg/` (INHERITED, not rerun). One rank: 35 of 35 files byte-identical. Four ranks: 0 new-only failures at 1e-9.
+- Performance (always measured): the gate script writes no per-case setup, s/step or RSS, so the per-case figures from the gate are NOT RECORDED.
+  - Tier walls: e2e 4:09:47 against 3:59:41 at v1.27.5; fast 1:52 against 1:52. Host load differed, so this is not a claim.
+  - Stranger run against v1.27.5's: setup 1 s against 6 s, 0.7501 s/step against 0.6506 at load about 19 against 0.2, factorization 5.34 s against 5.295 s, same 4483 steps. These are loaded and unpinned; the per-step rows of the step entries are the pinned evidence.
+- NOT RUN: ifort (ls6) build; wide BP8 model (owner decisions 1 and 2 not acted on); stoptag and `eqquasi_mode == 2` exit paths; PETSc call-trace diff; a quiet-host timing; peak RSS as a maximum over rank files.
+- Next: the Schur opt-in path (row 20) as a driver override, per research round 6 (factor contract option B there); then row 22 items beside a gate.
+- Running: nothing; the gate and stranger processes have exited (`ps` empty this session). Open work pull requests: this board pull request until merged. Reaped: worktree and branch research-r6-board. The board-step5 worktree and branch were already gone. Worktree release-1.27.9 (this pull request's) is to be reaped after merge. Kept untouched: refactor-step2, spike-s2t-schur, board-row20, research-r1-board, research-r2-board, owner-relays-3.

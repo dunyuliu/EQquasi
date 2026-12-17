@@ -108,9 +108,9 @@ def load_case_params(case):
 # and install.eqquasi.sh:86 (no $CONDA_PREFIX/bin/mpif90).
 BUILD_TESTS = ("test_install_script_produces_a_working_binary",
                "test_slip_to_traction_refused_on_a_build_without_petsc")
-BUILD_ENV_FIX = ("export MACHINE=conda-linux; "
-                 'eval "$(/home/staff/dliu/anaconda_knox/bin/conda shell.bash hook)"; '
-                 "conda activate eqquasi-petsc")
+BUILD_ENV_FIX = ("export MACHINE=conda-linux; conda activate eqquasi-petsc "
+                 "(from a bash script, load conda's shell hook first: see the "
+                 "Build section of CLAUDE.md and docs/user/getting-started.md)")
 
 
 def build_env_problems(environ):

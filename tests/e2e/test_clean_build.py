@@ -65,20 +65,21 @@ def test_install_script_produces_a_working_binary():
 
     env = dict(os.environ)
     env["EQQUASIROOT"] = str(ROOT)
-    machine = env.get("MACHINE", "ubuntu")
+    # Board 22x: no default target. conftest's build env check stops a session
+    # that selects this test with MACHINE unset, so the value is the caller's.
+    machine = env.get("MACHINE", "")
+    assert machine, "MACHINE is unset: conftest's build env check should have stopped the session"
 
     try:
         r = subprocess.run(["bash", str(INSTALL), "-m", machine],
                            cwd=str(ROOT), env=env, capture_output=True,
                            text=True, timeout=BUILD_TIMEOUT_S)
-        # Name MACHINE in the message: the default is `ubuntu` because that is
-        # what CI runs, but on a host whose MUMPS headers sit elsewhere the
-        # build dies on a missing dmumps_struc.h, which reads as a code
-        # failure rather than as "you did not say which machine this is".
+        # Name MACHINE in the message: on a host whose MUMPS headers sit
+        # elsewhere the build dies on a missing dmumps_struc.h, which reads as
+        # a code failure rather than as "this is the wrong target".
         assert r.returncode == 0, (
             f"install.eqquasi.sh -m {machine} failed (exit {r.returncode}). "
-            f"MACHINE was {'set' if 'MACHINE' in os.environ else 'unset, so it defaulted'} "
-            f"to {machine}; set MACHINE=<host> if that is the wrong target.\n"
+            f"MACHINE={machine} came from the env; set MACHINE=<host> if that is the wrong target.\n"
             f"stdout tail:\n{r.stdout[-3000:]}\n"
             f"stderr tail:\n{r.stderr[-3000:]}")
         assert BIN.exists(), f"build reported success but {BIN} is missing"

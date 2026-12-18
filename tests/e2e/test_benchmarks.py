@@ -770,12 +770,13 @@ def _dd_station_series(gpath, rpath):
     return True, f"{g.shape[0]} rows x {ncols} cols"
 
 
-def _dd_differences(s2, s3, expected):
-    """Every way solver 3's cycle directory `s3` differs from solver 2's `s2`,
+def _dd_differences(s2, s3, expected, who):
+    """Every way the cycle directory `s3` of the run named `who` (e.g. "solver 3")
+    differs from solver 2's `s2`,
     one line each: the text series, the mesh files and the disp and fault
     snapshots.
     A kind of output in `expected` that solver 2 did not write is itself a
-    line (rule 2), and so is a file of a compared kind that only solver 3
+    line (rule 2), and so is a file of a compared kind that only `who`
     wrote."""
     import numpy as np
     netCDF4 = pytest.importorskip("netCDF4")
@@ -783,7 +784,7 @@ def _dd_differences(s2, s3, expected):
 
     def pair(f):
         if not os.path.exists(os.path.join(s3, f)):
-            bad.append(f"{f}: not written by solver 3")
+            bad.append(f"{f}: not written by {who}")
             return None
         return os.path.join(s2, f), os.path.join(s3, f)
 
@@ -809,7 +810,7 @@ def _dd_differences(s2, s3, expected):
                     bad.append(f"{f}: {msg}")
         for f in C.station_files(s3, p):
             if f not in files:
-                bad.append(f"{f}: written by solver 3 only")
+                bad.append(f"{f}: written by {who} only")
 
     for f in DD_MESH_FILES:
         if not os.path.exists(os.path.join(s2, f)):
@@ -835,7 +836,7 @@ def _dd_differences(s2, s3, expected):
             bad.append(f"{kind}*.nc: solver 2 wrote none, nothing to compare")
         for f in sorted(os.listdir(s3)):
             if f.startswith(kind) and f.endswith(".nc") and f not in snaps:
-                bad.append(f"{f}: written by solver 3 only")
+                bad.append(f"{f}: written by {who} only")
         for f in snaps:
             ab = pair(f)
             if ab:
@@ -867,7 +868,7 @@ def test_distributed_loop_matches_petsc_loop(compset):
     cyc, out = _dd_run_pair(compset, compset, "par.solver = 2\npar.nstep = 31\n",
                             "par.solver = 3\npar.nstep = 31\npar.HPC_ncpu = 4\n")
     _assert_distributed_mesh(out, nranks=4)
-    bad = _dd_differences(cyc["s2"], cyc["s3"], DD_EXPECTED_KINDS[compset])
+    bad = _dd_differences(cyc["s2"], cyc["s3"], DD_EXPECTED_KINDS[compset], "solver 3")
     assert not bad, "solver 3 differs from solver 2:\n" + "\n".join(bad)
 
 
@@ -946,7 +947,7 @@ def test_distributed_loop_matches_petsc_loop_z_and_corner_blocks(case):
     assert blocks[0] > 1, f"blocks {blocks}: one block along x, no in-plane block corner"
     if "fluid_src = 2" in extra:
         assert "well index" in out, "fluid_src = 2 did not report its well index: not the well path"
-    bad = _dd_differences(cyc["s2"], cyc["s3"], DD_EXPECTED_KINDS[compset])
+    bad = _dd_differences(cyc["s2"], cyc["s3"], DD_EXPECTED_KINDS[compset], "solver 3")
     assert not bad, "solver 3 differs from solver 2:\n" + "\n".join(bad)
 
 
@@ -974,8 +975,8 @@ def test_solver2_cg_gamg_matches_solver2_direct_cholesky(monkeypatch):
     """par.solver = 2 with PETSC_OPTIONS '-ksp_type cg -pc_type gamg -ksp_rtol
     1e-12' against par.solver = 2 with its default MUMPS Cholesky, both at 1
     rank on test.bp5.qdc.2000 for S2_GAMG_NSTEP steps. Same comparator and
-    tolerances as the solver 3 test (_dd_differences, DD_RTOL); in its failure
-    lines "solver 3" is the CG+GAMG run. The CG+GAMG run must report its rtol
+    tolerances as the distributed-loop test (_dd_differences, DD_RTOL), its
+    failure lines naming the CG+GAMG run as such. The CG+GAMG run must report its rtol
     and more than one KSP iteration per solve, so a run that ignored the
     options (a direct solve against a direct solve) fails instead of passing.
 
@@ -995,7 +996,7 @@ def test_solver2_cg_gamg_matches_solver2_direct_cholesky(monkeypatch):
     its = _summary_value(gamg_dir, "Avg KSP iterations/solve")
     assert rtol == 1e-12 and its > 1.0, \
         f"CG+GAMG run reports KSP rtol {rtol:g}, {its:g} iterations/solve: the options did not take effect"
-    bad = _dd_differences(cyc["s2"], cyc["gamg"], DD_EXPECTED_KINDS[compset])
+    bad = _dd_differences(cyc["s2"], cyc["gamg"], DD_EXPECTED_KINDS[compset], "solver 2 CG+GAMG")
     assert not bad, "solver 2 CG+GAMG differs from solver 2 direct Cholesky:\n" + "\n".join(bad)
 
 
@@ -1195,7 +1196,7 @@ def test_slip_to_traction_matches_petsc_loop(compset):
                             "par.solver = 4\npar.nstep = 31\npar.HPC_ncpu = 4\n", second="s4")
     _assert_distributed_mesh(out, nranks=4)
     _assert_s2t_ran(cyc["s4"], S2T_NSTEP)
-    bad = _dd_differences(cyc["s2"], cyc["s4"], DD_EXPECTED_KINDS[compset])
+    bad = _dd_differences(cyc["s2"], cyc["s4"], DD_EXPECTED_KINDS[compset], "solver 4")
     assert not bad, "solver 4 differs from solver 2:\n" + "\n".join(bad)
 
 
@@ -1215,7 +1216,7 @@ def test_slip_to_traction_matches_petsc_loop_z_and_corner_blocks(case):
     blocks = _assert_distributed_mesh(out, nranks=nranks)
     assert blocks[2] > 1 and blocks[0] > 1, f"blocks {blocks}: no z halo exchange or no in-plane block corner"
     _assert_s2t_ran(cyc["s4"], S2T_NSTEP)
-    bad = _dd_differences(cyc["s2"], cyc["s4"], DD_EXPECTED_KINDS[compset])
+    bad = _dd_differences(cyc["s2"], cyc["s4"], DD_EXPECTED_KINDS[compset], "solver 4")
     assert not bad, "solver 4 differs from solver 2:\n" + "\n".join(bad)
 
 
@@ -1249,7 +1250,7 @@ def test_slip_to_traction_stop_on_a_step_that_is_not_an_output_step():
     assert os.path.exists(os.path.join(cyc["s4"], f"disp.{stop:05d}.nc")), \
         f"solver 4 wrote no disp snapshot for the stop step {stop}"
     _assert_s2t_ran(cyc["s4"], stop)
-    bad = _dd_differences(cyc["s2"], cyc["s4"], DD_EXPECTED_KINDS[compset])
+    bad = _dd_differences(cyc["s2"], cyc["s4"], DD_EXPECTED_KINDS[compset], "solver 4")
     assert not bad, "solver 4 differs from solver 2 at the stop step:\n" + "\n".join(bad)
 
 

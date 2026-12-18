@@ -314,8 +314,8 @@ def run_case(compset, over, workdir):
             f"`ps -eo pid,cmd | grep eqquasi`, kill them, then remove the "
             f"directory. Leftovers: {leftovers}")
     # Absolute path, never PATH. The user's login environment appends an
-    # OLDER EQquasi checkout's scripts/ to PATH (~/.bashrc EQQUASIROOT
-    # pointing at 0.Dunyu/EQquasi), and a bare "create.newcase" resolved
+    # OLDER EQquasi checkout's scripts/ to PATH (its shell rc file's
+    # EQQUASIROOT points at that checkout), and a bare "create.newcase" resolved
     # there -- a copy that still expects case_input/ -- failing every e2e
     # case with FileNotFoundError while looking like a defect in THIS repo.
     # The gate must run this repo's tools, not whichever namesake PATH finds

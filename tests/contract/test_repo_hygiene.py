@@ -63,6 +63,18 @@ def test_no_machine_local_paths_in_tracked_code():
     import os
     import subprocess
     patterns = ("/" + "home" + "/", "anaconda" + "_knox")
+    # Board 22ac: other machine roots. A root path starts a token (line start,
+    # blank, quote, '=', '(' ...) and names something after its slash, so
+    # `$R/scratch/x` (checkout-relative) and a bare "/scratch/" substring test
+    # pass, while /Users/<name>, ~/<x>, /work/<x>, /scratch/<x> and
+    # a path under the WORK or SCRATCH env root (HPC per-account) do not.
+    start = "(?:^|(?<=[\\s'\"=(:,\\[`]))"
+    roots = [start + "/" + "Users" + r"/[\w.$]",
+             start + "~" + r"/[\w.$]",
+             start + "/" + "work" + r"\d*/[\w.$]",
+             start + "/" + "scratch" + r"\d*/[\w.$]",
+             r"\$\{?" + "(?:WORK|SCRATCH)" + r"\}?/"]
+    root_res = [re.compile(p) for p in roots]
     r = subprocess.run(["git", "ls-files", "tests", "src", "scripts", "compset"],
                        cwd=str(ROOT), capture_output=True, text=True, check=True)
     files = [ln for ln in r.stdout.splitlines() if ln.strip()]
@@ -74,7 +86,7 @@ def test_no_machine_local_paths_in_tracked_code():
         text = (os.readlink(path) if path.is_symlink()
                 else path.read_bytes().decode("utf-8", errors="replace"))
         for n, line in enumerate(text.splitlines(), 1):
-            if any(p in line for p in patterns):
+            if any(p in line for p in patterns) or any(rx.search(line) for rx in root_res):
                 hits.append(f"{rel}:{n}: {line.strip()[:120]}")
     assert not hits, ("machine-local paths in tracked files (use a path derived "
                       "from the checkout, or a pointer to the docs):\n" + "\n".join(hits))

@@ -63,7 +63,9 @@ def test_solver2_binds_the_driver_ksp_chain_before_kspsetup():
     # The chain bound is ddDriverDefault's (board 22f): another driver type
     # allocated into drv would carry another KSP chain past the check above.
     kinds = re.findall(r"allocate\s*\(\s*(\w+)\s*::\s*drv\s*\)", code, re.I)
-    assert kinds == ["ddDriverDefault"], f"drv allocated as {kinds}, expected exactly ['ddDriverDefault']"
+    # Board 22s: Fortran names are case-insensitive, so compare as the findall matched.
+    assert [k.lower() for k in kinds] == ["dddriverdefault"], \
+        f"drv allocated as {kinds}, expected exactly ['ddDriverDefault'] (any case)"
     alloc = _pos(code, r"allocate\s*\(\s*ddDriverDefault\s*::\s*drv\s*\)")
     bound = _pos(code, r"call\s+drv%setupKSP\s*\(\s*Amat\s*,\s*ksp\s*,\s*pc\s*\)", alloc)
     setup_at = _pos(code, r"call\s+KSPSetUp\s*\(\s*ksp", bound)

@@ -175,38 +175,100 @@ def test_binary_on_disk_is_built_from_the_current_source():
 
 # Board 22v: conftest stops a session that selects a build test without its
 # build env, in seconds instead of after the ~75 min e2e_fast sweep.
-def _fake_conda_prefix(tmp_path, header=True):
+INSTALL_TEST = "test_install_script_produces_a_working_binary"
+REFUSAL_TEST = "test_slip_to_traction_refused_on_a_build_without_petsc"
+
+
+def _fake_conda_prefix(tmp_path, header=True, mpif90_mode=0o755):
     (tmp_path / "bin").mkdir()
     (tmp_path / "include").mkdir()
-    (tmp_path / "bin" / "mpif90").write_text("")
+    mpif90 = tmp_path / "bin" / "mpif90"
+    mpif90.write_text("#!/bin/sh\n")
+    mpif90.chmod(mpif90_mode)
     if header:
         (tmp_path / "include" / "dmumps_struc.h").write_text("")
     return str(tmp_path)
 
 
-def test_build_env_check_requires_machine():
+def test_build_env_check_requires_machine_for_the_install_test():
     from conftest import build_env_problems
-    assert build_env_problems({}) == ["MACHINE is unset"]
+    problems = build_env_problems({}, {INSTALL_TEST})
+    assert len(problems) == 1 and problems[0].startswith("MACHINE is unset"), problems
 
 
 def test_build_env_check_refuses_conda_linux_without_an_activated_env():
     from conftest import build_env_problems
-    problems = build_env_problems({"MACHINE": "conda-linux"})
+    problems = build_env_problems({"MACHINE": "conda-linux"}, {INSTALL_TEST})
     assert len(problems) == 1 and "CONDA_PREFIX is empty" in problems[0], problems
 
 
 def test_build_env_check_names_the_missing_mumps_header(tmp_path):
     from conftest import build_env_problems
     prefix = _fake_conda_prefix(tmp_path, header=False)
-    problems = build_env_problems({"MACHINE": "conda-linux", "CONDA_PREFIX": prefix})
+    problems = build_env_problems({"MACHINE": "conda-linux", "CONDA_PREFIX": prefix}, {INSTALL_TEST})
     assert len(problems) == 1 and problems[0].startswith(
         str(Path(prefix) / "include" / "dmumps_struc.h")), problems
 
 
 def test_build_env_check_passes_an_activated_conda_env(tmp_path):
+    from conftest import BUILD_TESTS, build_env_problems
+    prefix = _fake_conda_prefix(tmp_path)
+    assert build_env_problems({"MACHINE": "conda-linux", "CONDA_PREFIX": prefix}, set(BUILD_TESTS)) == []
+
+
+def test_build_env_check_names_a_non_executable_mpif90(tmp_path):
+    """Board 22z: install.eqquasi.sh tests `-x $CONDA_PREFIX/bin/mpif90`, so a
+    present but non-executable mpif90 fails the build and must fail the check."""
+    from conftest import build_env_problems
+    prefix = _fake_conda_prefix(tmp_path, mpif90_mode=0o644)
+    problems = build_env_problems({"MACHINE": "conda-linux", "CONDA_PREFIX": prefix}, {INSTALL_TEST})
+    assert problems == [f"{Path(prefix) / 'bin' / 'mpif90'} is not executable (CONDA_PREFIX={prefix})"], problems
+
+
+def test_build_env_check_keys_the_refusal_test_to_conda_linux_whatever_machine_says():
+    """Board 22w: the refusal test compiles MACHINE=conda-linux itself, so
+    MACHINE=ubuntu does not excuse a missing env."""
+    from conftest import build_env_problems
+    problems = build_env_problems({"MACHINE": "ubuntu"}, {REFUSAL_TEST})
+    assert len(problems) == 1 and "CONDA_PREFIX is empty" in problems[0], problems
+
+
+def test_build_env_check_does_not_require_machine_for_the_refusal_test(tmp_path):
+    """Board 22w: the refusal test never reads MACHINE."""
     from conftest import build_env_problems
     prefix = _fake_conda_prefix(tmp_path)
-    assert build_env_problems({"MACHINE": "conda-linux", "CONDA_PREFIX": prefix}) == []
+    assert build_env_problems({"CONDA_PREFIX": prefix}, {REFUSAL_TEST}) == []
+
+
+def test_build_env_check_does_not_check_conda_for_a_non_conda_install():
+    from conftest import build_env_problems
+    assert build_env_problems({"MACHINE": "ubuntu"}, {INSTALL_TEST}) == []
+
+
+def test_build_env_check_refuses_a_name_that_is_not_a_build_test():
+    import pytest
+    from conftest import build_env_problems
+    with pytest.raises(ValueError, match="not build tests"):
+        build_env_problems({"MACHINE": "ubuntu"}, {"test_renamed_build"})
+
+
+def test_every_build_test_name_is_collected_from_tests_e2e(tmp_path):
+    """Board 22aa: conftest selects the build tests by name, so a rename would
+    silently disable its env check. Collect tests/e2e for real (with an env
+    that passes the check, so collection is not stopped) and require each name."""
+    import os
+    from conftest import BUILD_TESTS
+    env = dict(os.environ, MACHINE="conda-linux", CONDA_PREFIX=_fake_conda_prefix(tmp_path))
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                        "--collect-only", "-m", "e2e or not e2e",   # addopts deselects e2e
+                        str(ROOT / "tests" / "e2e")],
+                       cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=120)
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, f"collecting tests/e2e exited {r.returncode}:\n{out[-2000:]}"
+    collected = {ln.split("::")[-1].split("[")[0] for ln in r.stdout.splitlines() if "::" in ln}
+    assert len(collected) > len(BUILD_TESTS), f"collection listed {sorted(collected)}:\n{out[-2000:]}"
+    missing = sorted(set(BUILD_TESTS) - collected)
+    assert not missing, f"BUILD_TESTS names not collected from tests/e2e (renamed?): {missing}"
 
 
 def test_session_selecting_a_build_test_without_env_stops_before_any_test():
@@ -221,4 +283,22 @@ def test_session_selecting_a_build_test_without_env_stops_before_any_test():
     out = r.stdout + r.stderr
     assert r.returncode == 4, f"exit {r.returncode}, want 4 (pytest.exit):\n{out[-2000:]}"
     assert "MACHINE is unset" in out and "conda activate eqquasi-petsc" in out, out[-2000:]
+    assert " passed" not in out and " failed" not in out, out[-2000:]
+
+
+def test_session_selecting_the_refusal_test_with_machine_ubuntu_stops_naming_conda_prefix():
+    """Board 22w: MACHINE=ubuntu, no env activated, only the refusal test
+    selected: the session stops at collection (exit 4) naming CONDA_PREFIX.
+    --collect-only still runs the check, and keeps a defeated check from
+    running the refusal test itself (a build and a run, ~100 s)."""
+    import os
+    env = {k: v for k, v in os.environ.items() if k != "CONDA_PREFIX"}
+    env["MACHINE"] = "ubuntu"
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                        "--collect-only", "-m", "e2e_fast", "-k", "refused",
+                        str(ROOT / "tests" / "e2e" / "test_benchmarks.py")],
+                       cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=120)
+    out = r.stdout + r.stderr
+    assert r.returncode == 4, f"exit {r.returncode}, want 4 (pytest.exit):\n{out[-2000:]}"
+    assert "CONDA_PREFIX is empty" in out and REFUSAL_TEST in out, out[-2000:]
     assert " passed" not in out and " failed" not in out, out[-2000:]

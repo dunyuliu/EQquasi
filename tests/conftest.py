@@ -106,29 +106,51 @@ def load_case_params(case):
 # without the build env ran 144 other cases for ~75 min before these two
 # failed on src/makefile:114 (MACHINE=conda-linux with CONDA_PREFIX empty)
 # and install.eqquasi.sh:86 (no $CONDA_PREFIX/bin/mpif90).
-BUILD_TESTS = ("test_install_script_produces_a_working_binary",
-               "test_slip_to_traction_refused_on_a_build_without_petsc")
+# Board 22w: each test maps to the MACHINE its compile uses. None means the
+# session's $MACHINE (install.eqquasi.sh -m $MACHINE); the refusal test always
+# compiles conda-linux (it builds only when the installed binary has PETSc,
+# which only conda-linux builds; the check is keyed to the build it may do).
+# Board 22aa: tests/contract/test_build_scripts.py pins these names against
+# what pytest collects from tests/e2e, so a rename cannot disable the check.
+BUILD_TESTS = {"test_install_script_produces_a_working_binary": None,
+               "test_slip_to_traction_refused_on_a_build_without_petsc": "conda-linux"}
 BUILD_ENV_FIX = ("export MACHINE=conda-linux; conda activate eqquasi-petsc "
                  "(from a bash script, load conda's shell hook first: see the "
                  "Build section of CLAUDE.md)")
 
 
-def build_env_problems(environ):
-    """What the build tests' compile would trip on, read from `environ`; empty
-    when nothing is missing. MACHINE is required (rule 9); for conda-linux the
-    compile reads mpif90 and the MUMPS header from the activated env."""
+def build_env_problems(environ, selected):
+    """What the compile of each build test in `selected` would trip on, read
+    from `environ`; empty when nothing is missing. A test keyed to None needs
+    MACHINE (rule 9); a conda-linux compile reads an executable mpif90
+    (install.eqquasi.sh tests -x) and the MUMPS header from the activated env."""
     import os
-    machine = environ.get("MACHINE", "")
-    if not machine:
-        return ["MACHINE is unset"]
-    if machine != "conda-linux":
-        return []
+    unknown = sorted(set(selected) - set(BUILD_TESTS))
+    if unknown:
+        raise ValueError(f"not build tests: {unknown}; BUILD_TESTS has {sorted(BUILD_TESTS)}")
+    problems = []
+    machines = set()
+    for name in sorted(selected):
+        machine = BUILD_TESTS[name] or environ.get("MACHINE", "")
+        if not machine:
+            problems.append(f"MACHINE is unset ({name} builds with -m $MACHINE)")
+            continue
+        machines.add(machine)
+    if "conda-linux" not in machines:
+        return problems
     prefix = environ.get("CONDA_PREFIX", "")
     if not prefix:
-        return ["MACHINE=conda-linux but CONDA_PREFIX is empty (no env activated)"]
-    need = [os.path.join(prefix, "bin", "mpif90"),
-            os.path.join(prefix, "include", "dmumps_struc.h")]
-    return [f"{p} is missing (CONDA_PREFIX={prefix})" for p in need if not os.path.exists(p)]
+        return problems + ["a selected build compiles MACHINE=conda-linux but CONDA_PREFIX "
+                           "is empty (no env activated)"]
+    mpif90 = os.path.join(prefix, "bin", "mpif90")
+    header = os.path.join(prefix, "include", "dmumps_struc.h")
+    if not os.path.exists(mpif90):
+        problems.append(f"{mpif90} is missing (CONDA_PREFIX={prefix})")
+    elif not os.access(mpif90, os.X_OK):
+        problems.append(f"{mpif90} is not executable (CONDA_PREFIX={prefix})")
+    if not os.path.exists(header):
+        problems.append(f"{header} is missing (CONDA_PREFIX={prefix})")
+    return problems
 
 
 def pytest_collection_finish(session):
@@ -137,11 +159,12 @@ def pytest_collection_finish(session):
     import os
     import pytest
     names = {getattr(i, "originalname", None) or i.name for i in session.items}
-    if not names.intersection(BUILD_TESTS):
+    selected = names.intersection(BUILD_TESTS)
+    if not selected:
         return
-    problems = build_env_problems(os.environ)
+    problems = build_env_problems(os.environ, selected)
     if problems:
-        pytest.exit("build env missing for " + ", ".join(sorted(names.intersection(BUILD_TESTS)))
+        pytest.exit("build env missing for " + ", ".join(sorted(selected))
                     + ": " + "; ".join(problems) + ". Fix: " + BUILD_ENV_FIX, returncode=4)
 
 

@@ -2468,3 +2468,10 @@ Note: `docs/dev/research_2026-12-18_round7.md` (lands no code).
 Finding: row 21's sizing omitted the slip-to-traction column build, so its 14,400 s cap could not hold (default build about 20,300 s at the MEASURED 10.6 s per batch, before the 2026-12-17 reboot killed both bp7 runs); row 21 re-planned on its own row.
 Ranking: B (row 21 with `-eq_s2t_schur`, bp5 dx 1000 m calibration first) > D (analytic stability bound, the fallback if B's build kill fires) > C (more ranks: the default build gains only 1.9x from 1 to 4 ranks) > F (row 22 test items, after row 21's runs, rule 15); E (release 1.28.0 to 1.28.2) waits on owner decision 3.
 Owner decisions 1 to 4 unchanged, none new. One conductor dispatched with the note for the row 21 slice.
+
+### Row 1, research round 7 addendum (2026-12-18)
+
+bp5 dx 1000 m with the Schur build (PR 419 entry, row 21): the rupture step's tolerance sensitivity fell from 1.60x at dx 2000 m (0.0529/0.0331 s, round 1) to 1.20x (0.0371/0.0310 s); median error norm 0.315/0.324 (accuracy-controlled, not pinned at 1); rejections 0 and 0.08 %: the bp5 half of row 21's T2 kill is met (MEASURED; `python3 -I runs/20261214_research_r1/rk45_logs.py`, saved output `runs/20261218_row21_rk45_schur/rk45_logs.txt`).
+Estimate, not measured: a linearised explicit bound h_max ≈ 0.55 dx/cs (largest fault stiffness about 3 mu/dx, radiation damping mu/(2 cs) dominant during rupture, RK45 real stability interval about 3.3) gives 0.16 s at bp5 dx 1000 m (4.3x above the measured rupture step; 6x at dx 2000 m), 4.0 ms at bp7 dx 25 m (2.2x above the measured 1.81 ms, round 1), about 1.6 ms at bp7 dx 10 m, at or below the dx 25 m accuracy step. So bp7 dx 10 m is the run that discriminates T2; route D (analytic bound) cannot replace it; this supports option (a) of owner decision 5 (unanswered, not acted on).
+22p is now live evidence: the guard's 1.8x over-count refused bp7 at 293.6 GB projected against about 163 GB estimated real, but fixing it would not bring bp7 under 150 GB, so it does not remove decision 5.
+Next: row 22 tests-only items (22s, 22t, 22u, 22w, 22x, 22z, 22aa, 22ac); release of 1.28.x waits on owner decision 3.

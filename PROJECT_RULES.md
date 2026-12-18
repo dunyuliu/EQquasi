@@ -34,7 +34,7 @@ below it is the record of why.
 | 21 | Release = green CI on the exact master SHA → victor-reyes audit of `last-tag..commit` quoted in the release note (or "audit waived by owner") → stranger-clone gate → annotated tag → push → `gh release create --verify-tag --latest`, one action. Patch/minor unattended; major is the owner's. A release covering several untagged versions names each (21c). |
 | 22 | Root is a whitelist (rule 22): only the listed top-level entries, no tracked file over 10 MB. |
 | 23 | A quoted figure names its source file and counting rule: resource = maximum over all rank files; float32 parity states its floor. An empty `rss.*` is absent, not zero (23a); parse `EQ_S2T_PROG` with its inline header handled (23b). |
-| 24 | Long launch: grep the driver chain for `timeout` first, one wall cap recorded on the board row (24a); kill by recorded process group, check the lock (24b); `export` what children read, log it (24c); a batch over ~2 h declares itself (24d). |
+| 24 | Long launch: grep the driver chain for `timeout` first, one wall cap recorded on the board row (24a); kill by recorded process group (a `timeout` child has its own), check the lock (24b); `export` what children read, log it (24c); a batch over ~2 h declares itself (24d). |
 | 25 | "Running" on the board quotes a live `ps` line and an advancing log mtime, this turn (25a). A gate that could not run is NOT RUN, never green (25b). |
 
 Two habits that would have caught most violations of the above: read the file
@@ -922,7 +922,10 @@ jobs holding the heavy lock after a shell-only kill"; the PIDs and times are
 not on the board (not found). Launch detached in its own group (`setsid`),
 record the PID, kill with `kill -- -<pgid>`; then `ps -o pid,pgid,args -g
 <pgid>` lists nothing and `flock -n <lock> true` exits 0 before any relaunch.
-Never `pkill -f` (rule 15). Tier: mechanical.
+Killing the driver's group does not reach the solver when `timeout` runs it:
+`timeout` puts its child in its own process group, so record and kill that
+group too (or run `timeout --foreground`), and confirm no rank survives
+(row 21 conductor finding). Never `pkill -f` (rule 15). Tier: mechanical.
 
 **24c. Export what children read, and log the effective value.** Variables not
 `export`ed are invisible inside `bash -c` and `flock ... bash -c` children, so a
